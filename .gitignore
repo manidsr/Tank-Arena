@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.patch
+.env
+
+# Generated Android build files and local signing key
+mobile/android/
+mobile/www/
+mobile/.build/

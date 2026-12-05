@@ -1,0 +1,8 @@
+{$GAME_DOMAIN} {
+    reverse_proxy game:3000
+}
+
+{$SITE_DOMAIN} {
+    root * /srv/website
+    file_server
+}

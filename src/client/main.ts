@@ -1,0 +1,1212 @@
+import { CLASS_BY_ID, CLASS_IDS, TANK_SPECIALTIES, SERVER_TICK_HZ, TANK_SKINS } from '../shared/config';
+import type { GameMode, LobbyState, PlayerSnap, SelfSnap, ServerMessage, Snapshot, ZombieSnap } from '../shared/protocol';
+import { mode as drawModePreview } from './website-art';
+import { Input } from './input';
+import { serverSocket, nativeDevice, haptic, hapticsEnabled, setHaptics } from './mobile';
+import { GameAudio } from './audio';
+import { initializePreferences, setPreference, tr, seconds, language, digits, isolate, ratio, eliminationText } from './preferences';
+initializePreferences();
+import { POWER_META, powerIcon } from './powerups';
+import { POWERUPS } from '../shared/config';
+import { drawFrame, drawMinimap, drawSticks, tankPreviewDataUrl, type View } from './render';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const canvas = $<HTMLCanvasElement>('c');
+const ctx = canvas.getContext('2d', { alpha: false })!;
+const minimapCanvas = $<HTMLCanvasElement>('minimap');
+const minimapCtx = minimapCanvas.getContext('2d')!;
+const MINIMAP_SIZE = 176;
+const input = new Input(canvas);
+const audio = new GameAudio();
+const audioPanel = $('audio-panel');
+const musicSlider = $<HTMLInputElement>('music-volume'), effectsSlider = $<HTMLInputElement>('effects-volume');
+const muteAudio = $<HTMLInputElement>('mute-audio');
+musicSlider.value = String(Math.round(audio.musicVolume*100));
+effectsSlider.value = String(Math.round(audio.effectsVolume*100));
+muteAudio.checked = audio.muted;
+const saveAudio = () => audio.settings(Number(musicSlider.value)/100, Number(effectsSlider.value)/100, muteAudio.checked);
+for (const control of [musicSlider,effectsSlider,muteAudio]) control.addEventListener('input',saveAudio);
+for (const id of ['audio-menu','audio-hud']) $(id).addEventListener('click',() => { if(id==='audio-hud')closeGameMenu(); input.reset(); audioPanel.hidden = false; void audio.unlock(); $('audio-close').focus(); });
+$('audio-close').addEventListener('click',() => { audioPanel.hidden = true; if(playing)canvas.focus({preventScroll:true}); });
+$('audio-test').addEventListener('click',() => { void audio.unlock().then(() => audio.cue('heavy')); });
+document.addEventListener('pointerdown', () => { void audio.unlock(); }, { passive:true });
+document.addEventListener('keydown', () => { void audio.unlock(); });
+document.addEventListener('visibilitychange', () => audio.visibility());
+
+// ---------- connection ----------
+let ws: WebSocket | null = null;
+let selfId = -1;
+let playing = false;
+let joining = false;
+const isAndroid=!!nativeDevice();
+const serverOrigin = location.origin;
+let roomCode: string | undefined;
+let waiting: LobbyState | undefined;
+let reconnectTimer=0,connectTimer=0;
+document.body.classList.toggle('native-android',isAndroid);
+let resumeToken = '';
+let resumeOnReconnect = false;
+let resumeAttempt = false;
+// A fresh page visit always returns to the mode picker. The in-memory token still
+// restores the tank after a network drop without silently rejoining Survival on reload.
+let selectedMode: GameMode = 'ffa';
+let devCheatsEnabled = false;
+let lastDevClass = '';
+const RECOIL_DURATION_MS = 140;
+const MAX_RECOIL_PX = 3;
+let recoilStart = -Infinity, recoilX = 0, recoilY = 0;
+const statusEl = $('status'), msgEl = $('msg'), playBtn = $<HTMLButtonElement>('play'), menu = $('menu'), nameEl = $<HTMLInputElement>('name');
+const networkWarning = $('network-warning');
+function translateNetworkWarning() { networkWarning.textContent = tr('Connection is slow. Check your internet and try turning off your VPN. Reconnecting if it does not recover…', 'اتصال کند است. اینترنت خود را بررسی کنید و VPN را خاموش کنید. اگر اتصال بهتر نشود، دوباره وصل می‌شویم…'); }
+translateNetworkWarning();
+let lastSnapshotAt = 0;
+let slowDisconnect = false;
+const SLOW_CONNECTION_MS = 2500;
+const LOST_CONNECTION_MS = 12000;
+function clearNetworkWarning() { networkWarning.hidden = true; }
+function checkNetworkHealth() {
+  if (!playing || !ws || ws.readyState !== WebSocket.OPEN || !lastSnapshotAt || document.hidden) return;
+  const silence = performance.now() - lastSnapshotAt;
+  networkWarning.hidden = silence < SLOW_CONNECTION_MS;
+  if (silence >= LOST_CONNECTION_MS) { slowDisconnect = true; ws.close(); }
+}
+window.setInterval(checkNetworkHealth, 500);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) lastSnapshotAt = performance.now(); });
+const fullscreenBtn = $<HTMLButtonElement>('fullscreen-btn');
+const startMode=$<HTMLSelectElement>('start-mode');
+function showStartPage(page: 'home' | 'main' | 'settings-panel') {
+  menu.dataset.page = page;
+  for (const id of ['home', 'main', 'settings-panel']) $('start-' + id).hidden = id !== page;
+  const focusId = page === 'home' ? 'home-play' : page === 'main' ? 'lobby-back' : 'start-back';
+  $(focusId).focus({preventScroll:true});
+}
+$('start-settings').onclick = () => showStartPage('settings-panel');
+$('home-play').onclick = () => showStartPage('main');
+for (const id of ['start-back','lobby-back']) $(id).onclick = () => showStartPage('home');
+const loadingScreen = $('loading-screen');
+let joinTimer = 0;
+function finishLoading() {
+  window.clearTimeout(joinTimer);
+  loadingScreen.hidden = true;
+  menu.inert = false;
+}
+function showJoinLoading(message: string) {
+  $('loading-label').textContent = message;
+  loadingScreen.hidden = false;
+  menu.inert = true;
+  window.clearTimeout(joinTimer);
+  joinTimer = window.setTimeout(() => { if (joining) ws?.close(); }, 10000);
+}
+const skinSelect=$<HTMLSelectElement>('skin-select');
+for(const id of Object.keys(TANK_SKINS)){const option=document.createElement('option');option.value=id;option.textContent=tr(id[0].toUpperCase()+id.slice(1));skinSelect.append(option);}
+try{const saved=localStorage.getItem('tank-skin');if(saved&&Object.prototype.hasOwnProperty.call(TANK_SKINS,saved))skinSelect.value=saved;}catch{}
+skinSelect.addEventListener('change',()=>{try{localStorage.setItem('tank-skin',skinSelect.value);}catch{}if(playing)send({t:'skin',id:skinSelect.value});});
+function setSelectedMode(mode: GameMode) {
+  selectedMode = mode;
+}
+setSelectedMode('ffa');
+const deathPanel = $('deathpanel');
+const killFeedEl = $('killfeed');
+type FeedItem=Extract<ServerMessage,{t:'feed'}>;
+type LogEntry={item:FeedItem;time:number};
+const combatHistory:LogEntry[]=[];
+let feedMode:GameMode|undefined;
+let feedVisible=true;
+try{feedVisible=localStorage.getItem('tank-combat-feed')!=='off';}catch{}
+document.body.classList.toggle('hide-combat-feed',!feedVisible);
+const recentFeed: FeedItem[] = [];
+let lastDeath:Extract<ServerMessage,{t:'dead'}>|undefined;
+
+interface ClassProfile { role: string; strength: string; tradeoff: string; bonuses: string }
+
+function classProfile(classId: string): ClassProfile {
+  const cls = CLASS_BY_ID[classId];
+  if (!cls) return { role: 'Unknown', strength: 'Specialised weapon pattern', tradeoff: 'Learn its firing pattern', bonuses: 'Automatic stat growth' };
+  const specialty = TANK_SPECIALTIES[cls.specialty] ?? TANK_SPECIALTIES.balanced;
+  const kinds = cls.barrels.map((barrel) => barrel.projectile ?? 'bullet');
+  const allTraps = kinds.length > 0 && kinds.every((kind) => kind === 'trap');
+  const wideSpread = cls.barrels.some((barrel) => (barrel.spread ?? 0) >= 0.12) ||
+    (cls.barrels.length > 3 && Math.max(...cls.barrels.map((barrel) => Math.abs(barrel.angle))) > 0.55);
+
+  let role = 'Cannon';
+  if (cls.smasher) role = 'Rammer';
+  else if (cls.droneBehavior) role = 'Drone controller';
+  else if (allTraps) role = 'Area control';
+  else if (kinds.some((kind) => kind === 'missile' || kind === 'firework')) role = 'Guided ordnance';
+  else if (cls.barrels.length === 0 && (cls.turretCount ?? 0) > 0) role = 'Auto turret';
+  else if (cls.reloadMul <= 0.55) role = 'Rapid fire';
+  else if ((cls.bulletSpeedMul >= 1.5) || (cls.fovMul ?? 1) >= 1.2) role = 'Sniper';
+
+  let strength = 'Balanced firepower and flexible handling';
+  if (cls.smasher) strength = 'High body damage' + ((cls.maxHpMul ?? 1) > 1.3 ? ' and a tougher hull' : '');
+  else if (cls.droneBehavior) strength = 'Autonomous pressure from up to ' + (cls.droneLimit ?? 0) + ' drones';
+  else if (allTraps) strength = 'Lingering traps control space and punish approaches';
+  else if (kinds.some((kind) => kind === 'missile' || kind === 'firework')) strength = 'Homing or explosive shots can pressure moving targets';
+  else if ((cls.turretCount ?? 0) > 0) strength = (cls.turretCount ?? 0) + ' automatic turret' + ((cls.turretCount ?? 0) > 1 ? 's' : '') + ' add independent coverage';
+  else if (cls.reloadMul <= 0.6) strength = 'High sustained fire rate';
+  else if (cls.damageMul >= 1.5) strength = 'Heavy individual shots and strong burst';
+  else if (cls.bulletSpeedMul >= 1.5 || (cls.fovMul ?? 1) >= 1.2) strength = 'Long sight lines and fast, accurate shots';
+  else if (cls.barrels.length >= 4) strength = 'Multiple firing lanes cover a wide area';
+  else if ((cls.moveSpeedMul ?? 1) >= 1.08) strength = 'Extra movement speed helps reposition';
+
+  let tradeoff = 'Needs good aim and positioning';
+  if (cls.smasher) tradeoff = 'Must get close enough to collide with opponents';
+  else if (allTraps) tradeoff = 'Traps are stationary and less reliable against mobile targets';
+  else if (cls.droneBehavior) tradeoff = 'Drones need time to travel and can be peeled away from targets';
+  else if (cls.reloadMul >= 1.4) tradeoff = 'Long reload leaves gaps between attacks';
+  else if (wideSpread) tradeoff = 'Spread makes full damage harder to land at long range';
+  else if ((cls.bulletLifeMul ?? 1) <= 0.75) tradeoff = 'Short projectile lifetime limits reach';
+  else if (cls.bulletSpeedMul <= 0.9) tradeoff = 'Slower shots are easier to dodge at range';
+  else if (cls.barrels.length <= 1 && !(cls.turretCount ?? 0)) tradeoff = 'Limited firing lanes reward precise aim';
+
+  return { role:tr(role), strength:tr(strength), tradeoff:tr(tradeoff), bonuses:tr(specialty.summary) };
+}
+
+function feedName(item:FeedItem,side:'killer'|'victim'){
+  const own=(side==='killer'?item.killerId:item.victimId)===selfId;
+  const name=item[side];
+  return own?tr('You','شما'):side==='killer'&&!item.killerClass&&item.killerId==null?tr(name):name;
+}
+function formatFeedLine(item:FeedItem):string {
+  const killer=feedName(item,'killer'),victim=feedName(item,'victim');
+  return eliminationText(language,killer,victim,item.killerId===selfId,item.victimId===selfId);
+}
+function combatRow(entry:LogEntry,full=false){
+  const {item}=entry,row=document.createElement('div');row.className=full?'combat-history-row':'killfeed-row';row.dir=language==='fa'?'rtl':'ltr';
+  const time=document.createElement('time');time.textContent=new Date(entry.time).toLocaleTimeString(language==='fa'?'fa-IR':'en-GB',{hour:'2-digit',minute:'2-digit'});time.className='combat-time';
+  const system=document.createElement('span');system.className='combat-system';system.textContent=tr('System');
+  const text=document.createElement('span');text.className='combat-message';
+  const name=(side:'killer'|'victim')=>{const el=document.createElement('bdi');el.className='combat-name '+(item[side+'Team' as 'killerTeam'|'victimTeam']??'neutral')+((side==='killer'?item.killerId:item.victimId)===selfId?' own':'');el.dir='auto';el.textContent=feedName(item,side);return el;};
+  text.append(name('killer'),document.createTextNode(tr(' eliminated ','، ')),name('victim'));
+  if(language==='fa')text.append(document.createTextNode(item.killerId===selfId?' را حذف کردید.':' را حذف کرد.'));
+  if(full){const detail=document.createElement('small');detail.className='combat-detail';detail.textContent=[item.killerClass?tr(CLASS_BY_ID[item.killerClass]?.name??item.killerClass):tr('Environment'),tr(CLASS_BY_ID[item.victimClass]?.name??item.victimClass)] .join(language==='fa'?' ← ':' → ');row.append(time,system,text,detail);}
+  else row.append(system,text);
+  return row;
+}
+function refreshCombatHistory(){
+  const list=$('combat-history-list'),wasAtTop=list.scrollTop<8,oldScroll=list.scrollTop;
+  list.replaceChildren();
+  if(!combatHistory.length){const empty=document.createElement('p');empty.className='combat-empty';empty.textContent=tr('No eliminations yet.');list.append(empty);}
+  else for(const entry of combatHistory)list.append(combatRow(entry,true));
+  list.scrollTop=wasAtTop?0:oldScroll;
+  $('combat-count').textContent=String(combatHistory.length);
+}
+function clearCombatHistory(){
+  combatHistory.length=0;recentFeed.length=0;killFeedEl.replaceChildren();refreshCombatHistory();
+}
+function renderKillFeed(item:FeedItem) {
+  if(item.mode&&item.mode!==selectedMode)return;
+  recentFeed.unshift(item);if(recentFeed.length>5)recentFeed.length=5;
+  const entry={item,time:Date.now()};combatHistory.unshift(entry);if(combatHistory.length>50)combatHistory.pop();
+  const row=combatRow(entry);killFeedEl.prepend(row);
+  while(killFeedEl.children.length>3)killFeedEl.lastElementChild?.remove();
+  window.setTimeout(()=>row.classList.add('fade'),8500);
+  window.setTimeout(()=>row.remove(),9500);
+  if($('combat-history').hasAttribute('open'))refreshCombatHistory();
+  else $('combat-count').textContent=String(combatHistory.length);
+  const deathFeed=$('deathfeed');
+  if(!deathPanel.hidden){deathFeed.replaceChildren();for(const entry of recentFeed){const li=document.createElement('div');li.className='death-feed-row';li.textContent=formatFeedLine(entry);deathFeed.append(li);}}
+}
+
+function showDeathReport(m: Extract<ServerMessage, { t: 'dead' }>) {
+  lastDeath=m;
+  const killerClass = m.killerClass ? tr(CLASS_BY_ID[m.killerClass]?.name??m.killerClass) : null;
+  const killerName=m.killerClass?m.killer:tr(m.killer);
+  $('deathkiller').textContent = killerClass ? (language==='fa'?isolate(killerName):killerName) + ' · ' + killerClass : killerName;
+  $('deathclass').textContent = tr('You were playing ','تانک شما: ') + tr(CLASS_BY_ID[m.victimClass]?.name ?? m.victimClass);
+  const values: [string, string][] = [
+    ['Kills', String(m.kills)],
+    ['Damage dealt', m.damageDealt.toLocaleString()],
+    ['Damage received', m.damageTaken.toLocaleString()],
+    ['Survived', seconds(Number(m.lifetime.toFixed(1)))],
+    ['Final score', m.score.toLocaleString()],
+    ['Level', String(m.level)],
+  ];
+  const grid = $('deathstats');
+  grid.replaceChildren();
+  for (const [label, value] of values) {
+    if (selectedMode === 'survival' && label === 'Kills') continue;
+    const cell = document.createElement('div');
+    cell.className = 'death-stat';
+    const strong = document.createElement('strong');
+    strong.textContent = language==='fa'?digits(value):value;
+    const caption = document.createElement('span');
+    caption.textContent = tr(label);
+    cell.append(strong, caption);
+    grid.append(cell);
+  }
+  const deathFeed = $('deathfeed');
+  deathFeed.replaceChildren();
+  if (!recentFeed.length) {
+    const empty = document.createElement('div');
+    empty.className = 'death-feed-row';
+    empty.textContent = tr("No recent arena eliminations");
+    deathFeed.append(empty);
+  } else {
+    for (const entry of recentFeed) {
+      const li = document.createElement('div');
+      li.className = 'death-feed-row';
+      li.textContent = formatFeedLine(entry);
+      deathFeed.append(li);
+    }
+  }
+  deathPanel.hidden = false;
+}
+
+function send(m: object) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); }
+
+function connect() {
+  window.clearTimeout(reconnectTimer);window.clearTimeout(connectTimer);
+  statusEl.textContent = tr(resumeOnReconnect ? 'Restoring your tank…' : 'Connecting…');
+  playBtn.disabled = true;
+  const socket = new WebSocket(serverSocket(serverOrigin)); ws = socket;
+  connectTimer=window.setTimeout(()=>{if(ws===socket&&socket.readyState===WebSocket.CONNECTING)socket.close();},8000);
+  socket.onopen = () => {
+    if(ws!==socket)return;window.clearTimeout(connectTimer);
+    slowDisconnect = false;
+    lobbyConnected(true); void refreshCounts();
+    if (resumeOnReconnect && resumeToken) {
+      joining = true;
+      resumeAttempt = true;
+      statusEl.textContent = tr("Restoring your tank…");
+      showJoinLoading(statusEl.textContent);
+      send({ t: 'join', name: nameEl.value, mode: selectedMode, code: roomCode, resumeToken });
+    } else {
+      statusEl.textContent = tr("Connected");
+      playBtn.disabled = false;
+      joining = false;
+    }
+  };
+  socket.onclose = () => {
+    if(ws!==socket)return;window.clearTimeout(connectTimer);ws=null;
+    clearNetworkWarning();
+    if (slowDisconnect) msgEl.textContent = tr('Internet too slow or unstable. Check your connection and try turning off your VPN.', 'اینترنت کند یا ناپایدار است. اتصال خود را بررسی کنید و VPN را خاموش کنید.');
+    finishLoading(); lobbyConnected(false);
+    if (waiting) renderWaiting(waiting);
+    const shouldResume = playing || joining || !!waiting || resumeOnReconnect;
+    playing = false; joining = false; input.reset(); playBtn.disabled = true; frames.length = 0;
+    if (shouldResume && resumeToken) {
+      resumeOnReconnect = true;
+      menu.classList.remove('hide');showStartPage('main');
+      statusEl.textContent = tr("Connection lost – restoring your tank…");
+    } else {
+      resumeOnReconnect = false;
+      menu.classList.remove('hide');
+      statusEl.textContent = tr("Disconnected – reconnecting…");
+    }
+    reconnectTimer=window.setTimeout(connect,1500);
+  };
+  socket.onmessage = (ev: {data:unknown}) => {
+    if(ws!==socket)return;
+    let m: ServerMessage;
+    try { m = JSON.parse(ev.data as string); } catch { return; }
+    if (m.t === 'lobby') {
+      finishLoading(); joining = resumeOnReconnect = resumeAttempt = false;
+      resumeToken = m.resumeToken; roomCode = m.code; selectedMode = m.mode;
+      renderWaiting(m);
+    }
+    else if (m.t === 's') onSnapshot(m);
+    else if (m.t === 'lb') renderLeaderboard(m);
+    else if (m.t === 'welcome') {
+      finishLoading();
+      audio.reset(); frames.length=0; recoilStart = -Infinity; streakSerial = -1; resetPowerHud();
+      selfId = m.id; playing = true;
+      lastSnapshotAt = performance.now(); clearNetworkWarning();
+      send({t:'skin',id:skinSelect.value}); joining = false; playBtn.disabled = false;
+      roomCode = m.room?.code;
+      $('game-room-info').hidden = !m.room;
+      $('game-room-info').textContent = m.room ? m.room.title + ' · ' + tr('Invite code') + ' ' + m.room.code : '';
+      resumeToken = m.resumeToken;
+      resumeOnReconnect = false;
+      resumeAttempt = false;
+      if(feedMode!==m.mode){clearCombatHistory();feedMode=m.mode;}
+      setSelectedMode(m.mode);
+      survivalGameOverEl.hidden = true;
+      survivalRestartBtn.disabled = false;
+      survivalRestartBtn.textContent = tr("RESTART RUN FOR EVERYONE");
+      lastLv = 0; lastHudClass = ''; wasDowned = false;
+      msgEl.textContent = ''; deathPanel.hidden = true; playBtn.textContent = tr("Play"); menu.classList.add('hide');
+      startTutorial();
+      devCheatsEnabled = m.devCheats;
+      devTools.hidden = !devCheatsEnabled;
+      if (!devCheatsEnabled) devTools.classList.remove('open');
+      waiting = undefined; $('waiting-room').hidden = true; $('lobby-back').hidden = false;
+    }
+    else if (m.t === 'feed') renderKillFeed(m);
+    else if (m.t === 'dead') {
+      audio.cue('death');haptic('death');
+      playing = false; input.reset(); frames.length = 0; lastLv = 0;
+      msgEl.textContent = '';
+      showDeathReport(m);
+      showMatchControls(true);
+      playBtn.textContent = tr("Play again"); menu.classList.remove('hide');showStartPage('main');
+    } else if (m.t === 'err') {
+      if (resumeAttempt) {
+        // The grace period elapsed (or the server restarted). Fall back to a fresh join.
+        resumeAttempt = false;
+        resumeOnReconnect = false;
+        resumeToken = ''; waiting = undefined; $('waiting-room').hidden = true; $('lobby-back').hidden = false;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          joining = true;
+          statusEl.textContent = tr("Previous session expired. Starting a new tank…");
+          send({ t: 'join', name: nameEl.value, mode: selectedMode, code: roomCode });
+          return;
+        }
+      }
+      joining = false; playing = false; playBtn.disabled = false;
+      if (!resumeToken) { roomCode = undefined; showMatchControls(false); }
+      finishLoading();
+      statusEl.textContent = tr(m.msg); msgEl.textContent = tr(m.msg); menu.classList.remove('hide');
+    }
+  };
+}
+
+
+async function enterFullscreen() {
+  if(isAndroid)return;
+  if (!document.fullscreenElement) {
+    try {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    } catch {
+      msgEl.textContent = tr("Fullscreen is unavailable here. Try Chrome menu → Add to Home screen for an app-style launch.");
+      return;
+    }
+  }
+  try {
+    const orientation = screen.orientation as ScreenOrientation & { lock?: (value: 'landscape') => Promise<void> };
+    await orientation.lock?.('landscape');
+  } catch { /* Some browsers restrict orientation locking; fullscreen still works. */ }
+}
+fullscreenBtn.addEventListener('click', () => { void enterFullscreen(); });
+document.addEventListener('fullscreenchange', () => {
+  fullscreenBtn.textContent = tr(document.fullscreenElement ? 'Fullscreen is on' : 'Enter fullscreen');
+});
+
+function play(options: {code?:string; create?:{title:string;limit:number}} = {}) {
+  if (joining || playing || !ws || ws.readyState !== WebSocket.OPEN) return;
+  try { localStorage.setItem('nick', nameEl.value); } catch { /* storage may be blocked */ }
+  joining = true; playBtn.disabled = true; statusEl.textContent = tr("Joining…"); msgEl.textContent = '';
+  showJoinLoading(statusEl.textContent);
+  send({ t: 'join', name: nameEl.value, mode: selectedMode, code: roomCode, ...options, ...(resumeToken ? { resumeToken } : {}) });
+}
+playBtn.addEventListener('click', () => play());
+nameEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) showStartPage('main'); });
+try { nameEl.value = localStorage.getItem('nick') ?? ''; } catch { /* ignore */ }
+
+const lobbyButtons = ['quick-ffa','quick-teams','room-join','room-create'].map(id => $<HTMLButtonElement>(id));
+function lobbyConnected(connected:boolean) {
+  for (const button of lobbyButtons) button.disabled = !connected;
+}
+let lobbyTab: 'public' | 'private' = 'public';
+function selectLobbyTab(tab: typeof lobbyTab) {
+  lobbyTab = tab;
+  for (const name of ['public', 'private']) {
+    $(name + '-play').hidden = name !== tab;
+    $('tab-' + name).setAttribute('aria-pressed', String(name === tab));
+  }
+}
+for (const tab of ['public', 'private'] as const) $('tab-' + tab).onclick = () => selectLobbyTab(tab);
+function showMatchControls(active:boolean) {
+  $('public-play').hidden = $('private-play').hidden = active;
+  $('lobby-tabs').hidden = active;
+  if (!active) selectLobbyTab(lobbyTab);
+  playBtn.hidden = $('death-leave').hidden = !active;
+}
+for (const mode of ['ffa','teams'] as const) {
+  const preview = $<HTMLCanvasElement>('preview-' + mode).getContext('2d');
+  if (preview) drawModePreview(preview, mode, .12);
+  $('quick-' + mode).onclick = () => { setSelectedMode(mode); play(); };
+}
+const inviteInput = $<HTMLInputElement>('invite-code');
+$('room-join').onclick = () => {
+  const code = inviteInput.value.trim().toUpperCase();
+  if (!/^[0-9]{4}$/.test(code)) { statusEl.textContent = tr('Enter a four-digit invite code'); inviteInput.focus(); return; }
+  play({code});
+};
+inviteInput.onkeydown = event => { if (event.key === 'Enter') $('room-join').click(); };
+const limitInput = $<HTMLInputElement>('room-limit');
+$('room-create').onclick = () => {
+  if (!limitInput.value || !limitInput.reportValidity()) return;
+  setSelectedMode(startMode.value as GameMode);
+  play({create:{title:'Tank Arena', limit:limitInput.valueAsNumber}});
+};
+function renderWaiting(state:LobbyState) {
+  waiting = state;
+  $('lobby-tabs').hidden = true;
+  $('public-play').hidden = $('private-play').hidden = $('lobby-back').hidden = true;
+  playBtn.hidden = $('death-leave').hidden = true;
+  $('waiting-room').hidden = false;
+  $('waiting-title').textContent = state.title;
+  $('waiting-code').textContent = state.code;
+  const host = state.host === state.self;
+  const online = ws?.readyState === WebSocket.OPEN;
+  const ready = state.players.find(p => p.id === state.self)!.ready;
+  startMode.value = state.mode;
+  limitInput.min = String(Math.max(2,state.players.length)); limitInput.max = String(state.maxLimit);
+  limitInput.value = String(state.limit);
+  $('waiting-settings').hidden = !host;
+  $<HTMLFieldSetElement>('waiting-settings').disabled = !online;
+  $('waiting-summary').textContent = startMode.selectedOptions[0].textContent + ' · ' + ratio(state.players.length,state.limit);
+  $('waiting-roster').replaceChildren(...state.players.map(p => {
+    const row = document.createElement('li');
+    const label = document.createElement('bdi'); label.textContent = p.name;
+    const status = document.createElement('span');
+    status.textContent = [p.id === state.host ? tr('Host') : '',p.id === state.self ? tr('You') : '',
+      tr(!p.connected ? 'Disconnected' : p.ready ? 'Ready' : 'Waiting')].filter(Boolean).join(' · ');
+    row.append(label,status); return row;
+  }));
+  const toggle = $<HTMLButtonElement>('waiting-ready');
+  toggle.textContent = tr(ready ? 'Cancel ready' : 'Ready'); toggle.disabled = !online;
+  toggle.setAttribute('aria-pressed',String(ready));
+  const enough = state.mode !== 'royale' || state.players.length >= 2;
+  statusEl.textContent = online && state.countdown
+    ? tr('Starting in ' + state.countdown + 's', 'شروع تا ' + digits(state.countdown) + ' ثانیه')
+    : tr(!online ? 'Connecting…' : !enough ? 'Battle Royale needs two players' : 'Every player must be ready');
+  msgEl.textContent = '';
+}
+$('waiting-ready').onclick = () => {
+  if (waiting) send({t:'ready', value:!waiting.players.find(p => p.id === waiting!.self)!.ready, revision:waiting.revision});
+};
+function changeSettings() {
+  if (waiting && limitInput.value && limitInput.reportValidity()) send({t:'settings', mode:startMode.value, limit:limitInput.valueAsNumber});
+}
+startMode.onchange = limitInput.onchange = changeSettings;
+$('copy-code').onclick = async () => {
+  if (!waiting) return;
+  try { await navigator.clipboard.writeText(waiting.code); statusEl.textContent = tr('Code copied'); }
+  catch { const range = document.createRange(); range.selectNodeContents($('waiting-code')); const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range); }
+};
+function leaveMatch() { send({t:'leave'}); location.reload(); }
+for (const id of ['game-room-leave','death-leave','survival-leave','waiting-leave']) $(id).onclick = leaveMatch;
+async function refreshCounts() {
+  if (playing || waiting || document.hidden) return;
+  try {
+    const info = await (await fetch('/api/info')).json();
+    for (const mode of ['ffa','teams'] as const) {
+      const players = mode === 'ffa' ? info.ffaPlayers : info.teamPlayers;
+      $(mode+'-count').textContent = ratio(players, info.limits[mode]);
+      $<HTMLButtonElement>('quick-'+mode).disabled = ws?.readyState !== WebSocket.OPEN || players >= info.limits[mode];
+    }
+    if (waiting) return;
+    limitInput.max = String(info.limits.ffa);
+    if (limitInput.valueAsNumber > info.limits.ffa) limitInput.value = limitInput.max;
+  } catch { /* Counts refresh when the service becomes available. */ }
+}
+window.setInterval(refreshCounts, 5000);
+if(isAndroid){
+  const hapticCheck=$<HTMLInputElement>('haptic-enabled');
+  hapticCheck.checked=hapticsEnabled();hapticCheck.addEventListener('change',()=>{setHaptics(hapticCheck.checked);if(hapticCheck.checked)haptic('pickup');});
+  const gameHaptics=$<HTMLInputElement>('game-haptic-enabled');gameHaptics.checked=hapticCheck.checked;
+  gameHaptics.addEventListener('change',()=>{hapticCheck.checked=gameHaptics.checked;setHaptics(gameHaptics.checked);if(gameHaptics.checked)haptic('pickup');});
+  hapticCheck.addEventListener('change',()=>gameHaptics.checked=hapticCheck.checked);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){input.reset();if(playing)send({t:'input',mx:0,my:0,a:input.angle,f:0,secondary:0,spin:0});}
+    else if(!ws||ws.readyState===WebSocket.CLOSED)connect();
+  });
+}
+// ---------- snapshot interpolation ----------
+interface Frame { recv: number; snap: Snapshot; pm: Map<number, PlayerSnap>; bm: Map<number, number[]>; sm: Map<number, number[]>; zm: Map<number, ZombieSnap> }
+const frames: Frame[] = [];
+const TICK_MS = 1000 / SERVER_TICK_HZ;
+let interpMs = 2 * TICK_MS;
+let arrivalJitter=0,lastArrival=0;
+let clockOffset = 0;
+let lastRenderTickTime = -Infinity;
+
+function onSnapshot(s: Snapshot) {
+  lastSnapshotAt = performance.now(); clearNetworkWarning();
+  const arrival = performance.now();
+  const tickTime = s.tick * TICK_MS;
+  const previous = frames[frames.length - 1];
+  if (playing && previous && s.tick > previous.snap.tick && arrival - recoilStart >= RECOIL_DURATION_MS) {
+    const shot = s.b.find(b => b[4] === selfId && b[5] === 0 && !previous.bm.has(b[0]));
+    if (shot) {
+      const kick = Math.min(MAX_RECOIL_PX, 1 + shot[3] * 0.15);
+      recoilX = Math.cos(input.angle) * kick;
+      recoilY = Math.sin(input.angle) * kick;
+      recoilStart = arrival;
+      if (1.5 + shot[3] * 0.3 >= 4) haptic('shot');
+    }
+  }
+  if(s.royale&&!playing){const rr=s.royale;$('royale-menu-status').textContent=rr.phase==='result'?tr('Winner: ','برنده: ')+(language==='fa'?isolate(rr.winner):rr.winner)+tr(' · next lobby in ',' · دور بعدی تا ')+seconds(rr.seconds):rr.phase==='active'?tr(rr.alive+' tanks left · round in progress',digits(rr.alive)+' تانک باقی‌مانده · دور در حال اجرا'):tr('Next round lobby open','آماده ورود به دور بعدی');}else $('royale-menu-status').textContent='';
+  if (playing) {audio.snapshot(s, selfId, previous?.snap);if(previous&&s.me.hp<previous.snap.me.hp-0.5)haptic('hurt');}
+  if (previous && s.tick <= previous.snap.tick) {
+    if (s.tick === previous.snap.tick) return;
+    frames.length = 0;
+  }
+  if (!frames.length) {
+    clockOffset = arrival - tickTime;
+    lastRenderTickTime = -Infinity;arrivalJitter=0;interpMs=2*TICK_MS;lastArrival=arrival;
+  } else {
+    // Track the server clock slowly; packet arrival jitter must not change simulation spacing.
+    const expected=previous?(s.tick-previous.snap.tick)*TICK_MS:TICK_MS;
+    arrivalJitter=0.9*arrivalJitter+0.1*Math.abs(arrival-lastArrival-expected);
+    interpMs=Math.max(2*TICK_MS,Math.min(6*TICK_MS,2*TICK_MS+arrivalJitter*2));lastArrival=arrival;
+    const error = arrival - tickTime - clockOffset;
+    clockOffset += Math.max(-2, Math.min(2, error * 0.05));
+  }
+  frames.push({
+    recv: tickTime, snap: s,
+    pm: new Map(s.p.map((p) => [p.id, p])), bm: new Map(s.b.map((b) => [b[0], b])), sm: new Map(s.sh.map((x) => [x[0], x])),
+    zm: new Map(s.z.map((zombie) => [zombie.id, zombie])),
+  });
+  if (frames.length > 14) frames.shift();
+  updateHud(s.me, s.survival);
+  if(playing)updatePowerHud(s);
+}
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const lerpAng = (a: number, b: number, t: number) => a + ((((b - a + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) - Math.PI) * t;
+
+function sample(now: number): View | null {
+  if (!frames.length) return null;
+  const rt = Math.max(lastRenderTickTime, Math.min(now - clockOffset - interpMs, frames[frames.length - 1].recv));
+  lastRenderTickTime = rt;
+  let a = frames[0], b = frames[frames.length - 1];
+  if (rt >= a.recv && rt < b.recv) {
+    for (let i = 0; i < frames.length - 1; i++) if (frames[i].recv <= rt && rt < frames[i + 1].recv) { a = frames[i]; b = frames[i + 1]; break; }
+  } else if (rt >= b.recv) a = b; else b = a;
+  const t = a === b ? 1 : Math.min(1, Math.max(0, (rt - a.recv) / (b.recv - a.recv)));
+  return {
+    survival: b.snap.survival, royale:b.snap.royale, crates:b.snap.crates, explosiveIds:b.snap.explosiveIds, beams:(b.snap.beams??[]).map(beam=>({...beam,age:(rt/TICK_MS-beam.tick)/SERVER_TICK_HZ})), renderTick:rt/TICK_MS,
+    pickups:(b.snap.me.pickups??[]).map(e=>({...e,age:(rt/TICK_MS-e.tick)/SERVER_TICK_HZ})),
+    effects: (b.snap.effects ?? []).map((effect) => ({ ...effect, age: (rt / TICK_MS - effect.tick) / SERVER_TICK_HZ })),
+    players: a === b ? b.snap.p : b.snap.p.map((p) => { const q = a.pm.get(p.id); return q ? { ...p, x: lerp(q.x, p.x, t), y: lerp(q.y, p.y, t), a: lerpAng(q.a, p.a, t) } : p; }),
+    bullets: a === b ? b.snap.b : b.snap.b.map((x) => { const q = a.bm.get(x[0]); return q ? [x[0], lerp(q[1], x[1], t), lerp(q[2], x[2], t), x[3], x[4], x[5], x[6], x[7]] as typeof x : x; }),
+    shapes: a === b ? b.snap.sh : b.snap.sh.map((x) => { const q = a.sm.get(x[0]); return q ? [x[0], lerp(q[1], x[1], t), lerp(q[2], x[2], t), lerpAng(q[3], x[3], t), x[4], x[5], x[6], x[7], x[8], x[9]] : x; }),
+    zombies: a === b ? b.snap.z : b.snap.z.map((zombie) => { const q = a.zm.get(zombie.id); return q ? { ...zombie, x: lerp(q.x, zombie.x, t), y: lerp(q.y, zombie.y, t), angle: lerpAng(q.angle, zombie.angle, t) } : zombie; }),
+    downed: b.snap.d,
+    healthDrops: b.snap.h,
+    xpDrops: b.snap.xpDrops,
+    pools: b.snap.pools,
+    mode: b.snap.mode,
+  };
+}
+
+// Populate the optional full-roster guide once; evolution cards reuse the same profiles.
+const classGuide = $('classguide');
+function renderClassGuide(){classGuide.replaceChildren();
+for (const id of CLASS_IDS) {
+  const cls = CLASS_BY_ID[id];
+  const profile = classProfile(id);
+  const article = document.createElement('article');
+  article.className = 'guide-class';
+  const heading = document.createElement('div');
+  heading.className = 'guide-heading';
+  const name = document.createElement('strong');
+  name.textContent = tr(cls.name);
+  const role = document.createElement('span');
+  role.textContent = profile.role;
+  heading.append(name, role);
+  const description = document.createElement('p');
+  description.textContent = tr(cls.description);
+  const strength = document.createElement('p');
+  strength.className = 'guide-strength';
+  strength.textContent = tr('+ Best at: ','+ نقطه قوت: ') + profile.strength;
+  const bonus = document.createElement('p');
+  bonus.className = 'guide-bonus';
+  bonus.textContent = tr('CLASS BONUS: ','امتیاز کلاس: ') + profile.bonuses;
+  const tradeoff = document.createElement('p');
+  tradeoff.className = 'guide-tradeoff';
+  tradeoff.textContent = tr('− Trade-off: ','− محدودیت: ') + profile.tradeoff;
+  article.append(heading, description, bonus, strength, tradeoff);
+  classGuide.append(article);
+}}
+const guideDetails = $<HTMLDetailsElement>('classguide-details');
+guideDetails.addEventListener('toggle', () => {
+  if (guideDetails.open && !classGuide.childElementCount) renderClassGuide();
+});
+
+// ---------- HUD ----------
+const classesEl = $('classes');
+const leaderboardEl = $('lb');
+const leaderboardToggle = $<HTMLButtonElement>('lbtitle');
+const xpEl = $('xp'), toastEl = $('toast');
+const rewardPanel = $('reward-panel'), rewardCardsEl = $('reward-cards'), rewardTimerEl = $('reward-timer');
+const devTools = $('devtools');
+
+const evolveToggle = $<HTMLButtonElement>('evolve-toggle');
+const tutorialEl = $('tutorial');
+const tutorialSteps = [
+  { title: 'Move your tank', body: 'Use WASD or the left touch stick to move around the arena.', faTitle: 'تانک را حرکت بده', faBody: 'با کلیدهای WASD یا دستهٔ لمسی سمت چپ در میدان حرکت کن.' },
+  { title: 'Aim and fire', body: 'Aim with the mouse or right touch stick. Hold click or touch to shoot shapes and earn XP.', faTitle: 'هدف بگیر و شلیک کن', faBody: 'با موس یا دستهٔ لمسی سمت راست هدف بگیر. با شلیک به شکل‌ها XP بگیر.' },
+  { title: 'Choose your evolution', body: 'At levels 15, 30 and 45, choose a tank from the EVOLVE cards. On a phone, the choices open when ready.', faTitle: 'تانک خود را تکامل بده', faBody: 'در سطح‌های ۱۵، ۳۰ و ۴۵ از کارت‌های تکامل یک تانک انتخاب کن. در گوشی گزینه‌ها خودکار باز می‌شوند.' },
+];
+let tutorialStep = 0;
+function renderTutorial() {
+  const step = tutorialSteps[tutorialStep], fa = language === 'fa';
+  $('tutorial-progress').textContent = `${tutorialStep + 1} / ${tutorialSteps.length}`;
+  $('tutorial-title').textContent = fa ? step.faTitle : step.title;
+  $('tutorial-copy').textContent = fa ? step.faBody : step.body;
+  $('tutorial-next').textContent = tutorialStep === tutorialSteps.length - 1 ? (fa ? 'شروع بازی' : 'Start playing') : (fa ? 'بعدی' : 'Next');
+}
+function startTutorial() {
+  try { if (localStorage.getItem('tank-tutorial-complete') === '1') return; } catch { /* private storage */ }
+  tutorialStep = 0; renderTutorial(); tutorialEl.hidden = false; input.reset();
+}
+$('tutorial-next').addEventListener('click', () => {
+  if (++tutorialStep < tutorialSteps.length) { renderTutorial(); return; }
+  tutorialEl.hidden = true;
+  try { localStorage.setItem('tank-tutorial-complete', '1'); } catch { /* private storage */ }
+});
+function closeEvolution() {
+  document.body.classList.remove('evolution-open');
+  evolveToggle.setAttribute('aria-expanded', 'false');
+}
+evolveToggle.addEventListener('click', () => {
+  const open = document.body.classList.toggle('evolution-open');
+  evolveToggle.setAttribute('aria-expanded', String(open));
+});
+function isCompactHud(): boolean {
+  return window.matchMedia('(pointer: coarse), (max-width: 760px)').matches;
+}
+if (!isCompactHud()) {
+  leaderboardEl.classList.remove('mobile-collapsed');
+  leaderboardToggle.setAttribute('aria-expanded', 'true');
+}
+leaderboardToggle.addEventListener('click', () => {
+  if (!isCompactHud()) return;
+  const collapsed = leaderboardEl.classList.toggle('mobile-collapsed');
+  leaderboardToggle.setAttribute('aria-expanded', String(!collapsed));
+});
+const devToggle = $<HTMLButtonElement>('devtoggle');
+const devClassSelect = $<HTMLSelectElement>('devclass');
+const devApply = $<HTMLButtonElement>('devapply');
+for (const id of CLASS_IDS) {
+  const option = document.createElement('option');
+  option.value = id;
+  option.textContent = tr(CLASS_BY_ID[id]?.name ?? id);
+  devClassSelect.append(option);
+}
+function setDevPanel(open:boolean){devTools.classList.toggle('open',open);devToggle.setAttribute('aria-expanded',String(open));}
+devToggle.addEventListener('click', () => setDevPanel(!devTools.classList.contains('open')));
+devApply.addEventListener('click', () => {
+  if (playing && devCheatsEnabled) send({ t: 'devClass', id: devClassSelect.value });
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'F2' && playing && devCheatsEnabled && audioPanel.hidden && survivalGameOverEl.hidden && !e.repeat && (e.target as HTMLElement | null)?.tagName !== 'INPUT') {
+    e.preventDefault();
+    const open=gameMenuPanel.hidden||!devTools.classList.contains('open');
+    if(gameMenuPanel.hidden)openGameMenu();setDevPanel(open);if(open)devToggle.focus();
+  }
+});
+
+/** Restart a CSS animation class on an element. */
+function retrigger(el: HTMLElement, cls: string) {
+  el.classList.remove(cls);
+  void el.offsetWidth; // force reflow so the animation restarts
+  el.classList.add(cls);
+}
+
+let toastTimer = 0;
+function showToast(big: string, sub: string) {
+  $('toastbig').textContent = tr(big);
+  $('toastsub').textContent = tr(sub);
+  retrigger(toastEl, 'go');
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toastEl.classList.remove('go'), 2100);
+}
+
+let hudKey = '', optKey = '', rewardKey = '';
+let lastLv = 0, lastHudClass = '';
+let wasDowned = false;
+let streakSerial=-1;
+const perkIcons:Record<string,{color:string;path:string}>={
+  heal:{color:'#8fe1a3',path:'M9 3h6v6h6v6h-6v6H9v-6H3V9h6z'},
+  rapidLoader:{color:'#7ecdf3',path:'M13 2 4 14h7l-1 8 10-12h-7z'},
+  heavyRounds:{color:'#f5c76b',path:'M7 20V8l5-6 5 6v12zM7 16h10M10 20v2m4-2v2'},
+  cryoRounds:{color:'#9ce7ff',path:'M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7M8 4l4 4 4-4M8 20l4-4 4 4M3 11l5-1-1-5M21 13l-5 1 1 5M3 13l5 1-1 5M21 11l-5-1 1-5'},
+  chainShot:{color:'#9bbcff',path:'M10 13 7 16a3 3 0 0 0 4 4l5-5a3 3 0 0 0 0-4M14 11l3-3a3 3 0 0 0-4-4L8 9a3 3 0 0 0 0 4M9 15l6-6'},
+  hotRounds:{color:'#ff9a65',path:'M12 2c1 5 5 6 5 10 2-1 3-3 3-3 4 8-1 13-8 13S2 17 5 11c1 2 2 2 3 3-1-5 2-7 4-12zM12 15c-4 3-2 7 0 7s4-4 0-7'},
+  blastRounds:{color:'#ffd17e',path:'m12 2 2.5 6.5 6-3-3 6 4.5 3-6.5 1.5 1 6-5-4-5 4 1-6L2 14.5l4.5-3-3-6 6 3z'},
+  lifesteal:{color:'#ff9ea9',path:'M12 21 4 13C-1 7 7 1 12 7c5-6 13 0 8 6zM7 12h3l2-3 2 6 2-3h2'},
+  criticalCore:{color:'#c6a8ff',path:'M12 2 22 12 12 22 2 12zM12 7v10M7 12h10'},
+  droneWingman:{color:'#8be2d5',path:'M12 3 22 20l-10-4-10 4zM12 9v7'},
+  combo:{color:'#a7efd1',path:'m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z'},
+};
+function perkIcon(id:string):SVGSVGElement{
+  const families = [
+    [/^chain/, 'chainShot'], [/^(blast|explosive|shrapnel)/, 'blastRounds'],
+    [/^(hot|burn)/, 'hotRounds'], [/^cryo/, 'cryoRounds'], [/^(drone|fork)/, 'droneWingman'],
+    [/^(medical|emergency|fieldMedic|rescue|secondWind|vital|ironSkin)/, 'heal'],
+    [/^(critical|xp|lucky|scavenger)/, 'criticalCore'], [/^(overdrive|fleetfoot|adrenaline)/, 'rapidLoader'],
+  ] as const;
+  const family = families.find(([pattern]) => pattern.test(id))?.[1];
+  const spec = perkIcons[id] ?? perkIcons[family ?? 'heavyRounds'];
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.8');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true');
+  svg.style.color = spec.color;
+  const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',spec.path);svg.append(p);return svg;
+}
+const gameMenuPanel=$('game-menu-panel'),hamburger=$('hamburger-toggle');
+function closeGameMenu(restoreFocus=false){
+  gameMenuPanel.hidden=true;hamburger.setAttribute('aria-expanded','false');setDevPanel(false);
+  if(restoreFocus&&playing)canvas.focus({preventScroll:true});
+}
+function updateGameMenu(){
+  $('game-menu-feed-label').textContent=tr(feedVisible?'Hide live combat messages':'Show live combat messages');
+  $('game-menu-feed').setAttribute('aria-pressed',String(feedVisible));
+  const modeNames:Record<GameMode,string>={ffa:'Free for All',teams:'Team Mode',survival:'Co-op Survival',royale:'Battle Royale'};
+  $('game-menu-mode').textContent=tr(modeNames[selectedMode]);
+  const full=$('game-menu-fullscreen-label');full.textContent=tr(document.fullscreenElement?'Exit fullscreen':'Enter fullscreen');
+  const visible=!document.body.classList.contains('hide-leaderboard');
+  $('game-menu-leaderboard').setAttribute('aria-pressed',String(visible));$('game-menu-lb-label').textContent=tr(visible?'Hide leaderboard':'Show leaderboard');
+}
+function openGameMenu(){
+  if(!playing||!audioPanel.hidden||!survivalGameOverEl.hidden)return;
+  input.reset();closeEvolution();updateGameMenu();$('game-menu-message').textContent='';
+  gameMenuPanel.hidden=false;hamburger.setAttribute('aria-expanded','true');$('game-menu-resume').focus();
+}
+hamburger.addEventListener('click',()=>{if(gameMenuPanel.hidden)openGameMenu();else closeGameMenu(true);});
+for(const id of ['game-menu-close','game-menu-resume'])$(id).addEventListener('click',()=>closeGameMenu(true));
+gameMenuPanel.addEventListener('click',e=>{if(e.target===gameMenuPanel)closeGameMenu(true);});
+$('game-menu-fullscreen').addEventListener('click',async()=>{
+  try{
+    if(document.fullscreenElement)await document.exitFullscreen();
+    else {await document.documentElement.requestFullscreen({navigationUI:'hide'});}
+    $('game-menu-message').textContent='';
+  }catch{$('game-menu-message').textContent=tr("Fullscreen is unavailable in this browser.");}
+  updateGameMenu();
+});
+document.addEventListener('fullscreenchange',()=>{if(!gameMenuPanel.hidden)updateGameMenu();});
+$('game-menu-leaderboard').addEventListener('click',()=>{document.body.classList.toggle('hide-leaderboard');updateGameMenu();});
+$('game-menu-feed').addEventListener('click',()=>{feedVisible=!feedVisible;document.body.classList.toggle('hide-combat-feed',!feedVisible);try{localStorage.setItem('tank-combat-feed',feedVisible?'on':'off');}catch{}updateGameMenu();});
+$('combat-history').addEventListener('toggle',()=>{if($('combat-history').hasAttribute('open'))refreshCombatHistory();});
+window.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&playing&&audioPanel.hidden&&survivalGameOverEl.hidden&&!e.repeat){
+    e.preventDefault();if(gameMenuPanel.hidden)openGameMenu();else closeGameMenu(true);return;
+  }
+  if(gameMenuPanel.hidden||e.key!=='Tab')return;
+  const items=Array.from(gameMenuPanel.querySelectorAll<HTMLElement>('button:not(:disabled),select,summary')).filter(el=>el.getClientRects().length>0);
+  if(!items.length)return;
+  const first=items[0],last=items[items.length-1];
+  if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}
+  else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+});
+function updateSurvivalRewards(m: SelfSnap) {
+  if (!m.rewards.length && rewardPanel.hidden && !rewardKey) return;
+  rewardPanel.hidden = m.rewards.length === 0;
+  rewardTimerEl.textContent = m.rewards.length ? seconds(Math.ceil(m.rewardTimer)) : '';
+  const key = m.rewards.map((card) => `${card.id}:${card.title}:${card.description}:${card.rarity}`).join('|');
+  if (key === rewardKey) return;
+  rewardKey = key;
+  rewardCardsEl.replaceChildren();
+  for (const card of m.rewards) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = `reward-card rarity-${card.rarity}`;
+    const rarity = document.createElement('span'); rarity.className = 'reward-rarity'; rarity.textContent = tr(card.rarity.toUpperCase());
+    const title = document.createElement('strong'); title.textContent = tr(card.title);
+    const description = document.createElement('small'); description.textContent = tr(card.description);
+    const emblem = document.createElement("span");
+    emblem.className = "reward-emblem";
+    emblem.append(perkIcon(card.id));
+    button.append(rarity, emblem, title, description);
+    button.addEventListener('click', () => { if (playing) send({ t: 'reward', id: card.id }); });
+    rewardCardsEl.append(button);
+  }
+}
+
+const powerStatus=$('power-status'),pickupNotice=$('pickup-notice');
+let powerKey='',pickupTimer=0,lastPowerTick=-1;
+const seenPickups=new Set<number>();
+function resetPowerHud(){
+  powerKey='';lastPowerTick=-1;seenPickups.clear();powerStatus.replaceChildren();powerStatus.hidden=true;pickupNotice.hidden=true;window.clearTimeout(pickupTimer);
+}
+function updatePowerHud(s:Snapshot){
+  if(s.tick<lastPowerTick)resetPowerHud();
+  lastPowerTick=s.tick;
+  const active=POWERUPS.filter(k=>k!=='heal'&&(s.me.powerups?.[k]??0)>0);
+  const key=active.map(k=>k+':'+s.me.powerups?.[k]).join('|');
+  if(key!==powerKey){
+    powerKey=key;powerStatus.replaceChildren();powerStatus.hidden=active.length===0;
+    for(const kind of active){
+      const m=POWER_META[kind],seconds=s.me.powerups?.[kind]??0;
+      const card=document.createElement('div');card.className='power-chip';card.style.setProperty('--power-color',m.fill);
+      const icon=document.createElement('span');icon.className='power-chip-icon';icon.append(powerIcon(kind));
+      const body=document.createElement('span');body.className='power-chip-body';
+      const top=document.createElement('span');top.className='power-chip-top';
+      const title=document.createElement('strong');title.textContent=tr(m.name);
+      const timer=document.createElement('b');timer.textContent=tr(seconds+'s');top.append(title,timer);
+      const detail=document.createElement('small');detail.textContent=tr(m.detail);
+      const track=document.createElement('span');track.className='power-track';const fill=document.createElement('span');fill.style.width=Math.max(0,Math.min(100,seconds/12*100))+'%';track.append(fill);
+      body.append(top,detail,track);card.append(icon,body);powerStatus.append(card);
+    }
+  }
+  const events=(s.me.pickups??[]).filter(e=>!seenPickups.has(e.id)&&s.tick-e.tick<=SERVER_TICK_HZ*2);
+  // Keep only currently advertised event IDs, so a long run cannot accumulate a large set.
+  const live=new Set((s.me.pickups??[]).map(e=>e.id));for(const id of seenPickups)if(!live.has(id))seenPickups.delete(id);
+  if(!events.length)return;
+  for(const e of events)seenPickups.add(e.id);
+  pickupNotice.replaceChildren();
+  for(const e of events){
+    const m=POWER_META[e.kind],row=document.createElement('div');row.className='pickup-row';row.style.setProperty('--power-color',m.fill);
+    const icon=document.createElement('span');icon.className='power-chip-icon';icon.append(powerIcon(e.kind));
+    const text=document.createElement('span'),title=document.createElement('strong'),detail=document.createElement('small');
+    title.textContent=tr(m.name+' collected',tr(m.name)+' دریافت شد');
+    detail.textContent=e.kind==='heal'?(e.healed?tr('+'+e.healed+' HP restored',digits(e.healed)+' واحد جان بازیابی شد'):tr('Health already full')):tr(m.detail)+' · '+seconds(12);
+    text.append(title,detail);row.append(icon,text);pickupNotice.append(row);
+  }
+  pickupNotice.hidden=false;window.clearTimeout(pickupTimer);pickupTimer=window.setTimeout(()=>{pickupNotice.hidden=true;},2400);
+  audio.cue('reward');haptic('pickup');
+}
+function updateHud(m: SelfSnap, survival?:Snapshot['survival']) {
+  updateSurvivalRewards(m);
+  const serial=m.streakSerial??0;
+  if(!survival && streakSerial>=0&&serial!==streakSerial&&(m.streak??0)>=2){showToast((m.streak===2?'DOUBLE KILL':m.streak===3?'TRIPLE KILL':m.streak===4?'QUAD KILL':'RAMPAGE ×'+m.streak),'Kill streak');audio.cue('level');}streakSerial=serial;
+
+  const fraction = Math.max(0, Math.min(1, m.hp / Math.max(1, m.mhp)));
+  $('mobile-hpfill').style.width = (fraction * 100) + '%';
+  const hpText = m.downed ? tr('DOWNED · REVIVE') : tr('HP') + ' ' + ratio(Math.ceil(Math.max(0,m.hp)),Math.ceil(m.mhp));
+  const hpLabel = $('mobile-hptxt');
+  if (hpLabel.textContent !== hpText) hpLabel.textContent = hpText;
+  $('mobile-vitals').classList.toggle('low', fraction < 0.3);
+  // Only sync the selector when the server-confirmed class actually changes.
+  // Do not overwrite the user's pending dropdown choice on every snapshot.
+  if (devCheatsEnabled && m.cls !== lastDevClass) {
+    lastDevClass = m.cls;
+    devClassSelect.value = m.cls;
+  }
+  const span = Math.max(1, m.xpNext - m.xpCur);
+  $('xpfill').style.width = `${m.xpNext === m.xpCur ? 100 : Math.min(100, ((m.xp - m.xpCur) / span) * 100)}%`;
+
+  // Level-up celebration (only while alive and after the first snapshot of a life).
+  if (m.downed && !wasDowned) showToast('DOWNED', 'Stay close to an ally — you can be revived any time');
+  wasDowned = m.downed;
+  if (!m.alive && !m.downed) { lastLv = 0; lastHudClass = ''; }
+  else {
+    if (lastLv > 0 && m.lv > lastLv) {
+      retrigger(xpEl, 'lvl');
+      showToast(`LEVEL ${m.lv}`, 'All stats increased automatically');
+    }
+    if (lastHudClass && m.cls !== lastHudClass) {
+      const profile = classProfile(m.cls);
+      showToast((CLASS_BY_ID[m.cls]?.name ?? 'NEW TANK').toUpperCase(), tr(profile.role+' bonus: '+profile.bonuses,'امتیاز '+profile.role+': '+profile.bonuses));
+    }
+    lastLv = m.lv;
+    lastHudClass = m.cls;
+  }
+
+  const key = `${m.lv}|${m.xp}|${m.cls}|${m.downed}`;
+  if (key !== hudKey) {
+    hudKey = key;
+    $('xptxt').textContent = m.downed ? tr('DOWNED · stay close to an ally to be revived') : tr('Lv '+m.lv,'سطح '+digits(m.lv))+' · '+tr(CLASS_BY_ID[m.cls]?.name??'')+' — '+digits(m.xp)+' '+tr('XP');
+  }
+
+  const ok = m.opts.join(',');
+  document.body.classList.toggle('choosing-class', m.opts.length > 0);
+  if (ok !== optKey) {
+    optKey = ok;
+    closeEvolution();
+    classesEl.replaceChildren();
+    if (m.opts.length) {
+      const evo = document.createElement('div'); evo.className = 'evo'; evo.textContent = tr('EVOLVE — CHOOSE A TANK','تکامل — یک تانک انتخاب کن');
+      classesEl.append(evo);
+      if (lastLv > 0) showToast('EVOLUTION READY', 'Choose a new tank class');
+      if (isCompactHud()) {
+        document.body.classList.add('evolution-open');
+        evolveToggle.setAttribute('aria-expanded', 'true');
+      }
+    }
+    m.opts.forEach((id, n) => {
+      const cls = CLASS_BY_ID[id];
+      const profile = classProfile(id);
+      const b = document.createElement('button'); b.className = 'evo-card';
+      b.title = tr(cls?.description ?? id) + tr(' Best at: ',' نقطه قوت: ') + profile.strength + tr('. Trade-off: ','؛ محدودیت: ') + profile.tradeoff + '.';
+      const preview = document.createElement('img');
+      preview.className = 'evo-preview'; preview.alt = tr(cls?.name ?? id);
+      preview.src = tankPreviewDataUrl(id);
+      const name = document.createElement('span'); name.className = 'evo-name'; name.textContent = tr(cls?.name ?? id);
+      const role = document.createElement('span'); role.className = 'evo-role'; role.textContent = profile.role;
+      const strength = document.createElement('span'); strength.className = 'evo-strength'; strength.textContent = '+ ' + profile.strength;
+      const bonus = document.createElement('span'); bonus.className = 'evo-bonus'; bonus.textContent = profile.bonuses;
+      const tradeoff = document.createElement('span'); tradeoff.className = 'evo-tradeoff'; tradeoff.textContent = '− ' + profile.tradeoff;
+      b.append(preview, name, role, bonus, strength, tradeoff);
+      b.style.animationDelay = `${n * 0.08}s, ${0.5 + n * 0.08}s`;
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        if (playing) send({ t: 'class', id });
+      });
+      classesEl.append(b);
+    });
+  }
+}
+
+// ---------- Leaderboard (persistent rows that slide when ranks change) ----------
+interface LbRow { el: HTMLElement; bar: HTMLElement; rk: HTMLElement; nm: HTMLElement; lv: HTMLElement; sc: HTMLElement }
+const lbRows = new Map<number, LbRow>();
+const LB_ROW_H = 26;
+const fmtScore = (n: number) => (n >= 100000 ? `${(n / 1000).toFixed(0)}k` : n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+const survivalGameOverEl = $('survival-gameover');
+const survivalRestartBtn = $<HTMLButtonElement>('survival-restart');
+survivalRestartBtn.addEventListener('click', () => {
+  if (!playing || survivalRestartBtn.disabled) return;
+  survivalRestartBtn.disabled = true;
+  survivalRestartBtn.textContent = tr("RESTARTING…");
+  send({ t: 'restart' });
+});
+
+function makeLbRow(): LbRow {
+  const el = document.createElement('div'); el.className = 'lrow';
+  const bar = document.createElement('div'); bar.className = 'bar';
+  const rk = document.createElement('span'); rk.className = 'rk';
+  const nm = document.createElement('span'); nm.className = 'nm';
+  const lv = document.createElement('span'); lv.className = 'lv';
+  const sc = document.createElement('span'); sc.className = 'sc';
+  el.append(bar, rk, nm, lv, sc);
+  return { el, bar, rk, nm, lv, sc };
+}
+
+let lastLeaderboard:Extract<ServerMessage,{t:'lb'}>|undefined;
+function renderLeaderboard(message: Extract<ServerMessage, { t: 'lb' }>) {
+  lastLeaderboard=message;
+  const title = $('lbtitle');
+  if (message.mode !== 'survival') survivalGameOverEl.hidden = true;
+  const teamScore = $('teamscore');
+  const box = $('lbrows');
+
+  if (message.mode === 'survival') {
+    if (message.gameOver) {
+      if (survivalGameOverEl.hidden) {
+        survivalRestartBtn.disabled = false;
+        survivalRestartBtn.textContent = tr("RESTART RUN FOR EVERYONE");
+      }
+      survivalGameOverEl.hidden = false;
+      $('survival-over-wave').textContent = digits(message.wave);
+      $('survival-over-time').textContent = digits(`${Math.floor(message.elapsed / 60)}:${String(message.elapsed % 60).padStart(2, '0')}`);
+      const finalRoster = $('survival-over-roster');
+      finalRoster.replaceChildren();
+      for (const player of message.top) {
+        const row = document.createElement('div');
+        row.className = 'survival-final-row';
+        const name = document.createElement('span');
+        name.textContent = `${language==='fa'?isolate(player.name):player.name}${player.downed ? ' · '+tr('DOWNED') : player.alive ? '' : ' · '+tr('OUT')}`;
+        const stat = document.createElement('b');
+        stat.textContent = tr('Lv '+player.lv,'سطح '+digits(player.lv));
+        row.append(name, stat);
+        finalRoster.append(row);
+      }
+    } else {
+      survivalGameOverEl.hidden = true;
+    }
+    title.textContent = tr(message.gameOver ? 'HORDE OVER · GAME OVER' : 'CO-OP SURVIVAL');
+    box.hidden = true;
+    for (const row of lbRows.values()) row.el.remove();
+    lbRows.clear();
+    teamScore.hidden = false;
+    teamScore.className = 'survival-score';
+    teamScore.replaceChildren();
+
+    const summary = document.createElement('div');
+    summary.className = 'survival-summary';
+    const wave = document.createElement('strong');
+    wave.textContent = tr('WAVE')+' ' + digits(message.wave) + (message.theme && message.theme !== 'standard' ? ' · ' + tr(message.theme.toUpperCase()) : '');
+    const remaining = document.createElement('span');
+    remaining.textContent = message.gameOver
+      ? tr('SURVIVED')+' ' + Math.floor(message.elapsed / 60) + ':' + String(message.elapsed % 60).padStart(2, '0')
+      : message.nextWaveIn > 0
+        ? tr('NEXT WAVE IN ','موج بعدی تا ')+seconds(message.nextWaveIn)
+        : tr(message.zombiesRemaining+' ZOMBIES REMAINING',digits(message.zombiesRemaining)+' زامبی باقی‌مانده');
+    summary.append(wave, remaining);
+    teamScore.append(summary);
+
+    const roster = document.createElement('div');
+    roster.className = 'survival-roster';
+    if (!message.top.length) {
+      const empty = document.createElement('div');
+      empty.className = 'team-player-empty';
+      empty.textContent = tr("Waiting for survivors");
+      roster.append(empty);
+    }
+    for (const player of message.top) {
+      const row = document.createElement('div');
+      row.className = 'survival-player-row' + (player.id === selfId ? ' me' : '') +
+        (player.downed ? ' downed' : !player.alive ? ' out' : '');
+      const name = document.createElement('span');
+      name.textContent = (language==='fa'?isolate(player.name):player.name) + (player.alive ? '' : ' · '+tr('OUT'));
+      const stat = document.createElement('b');
+      stat.textContent = player.downed ? tr('DOWNED · REVIVE') : player.alive ? tr('Lv '+player.lv,'سطح '+digits(player.lv)) : tr('OUT');
+      row.append(name, stat);
+      roster.append(row);
+    }
+    teamScore.append(roster);
+    return;
+  }
+
+  if (message.mode === 'teams') {
+    title.textContent = tr("TEAM LEADERBOARD");
+    box.hidden = true;
+    for (const row of lbRows.values()) row.el.remove();
+    lbRows.clear();
+    teamScore.hidden = false;
+    teamScore.className = 'team-score-grid';
+    teamScore.replaceChildren();
+
+    const buildTeamPanel = (
+      team: 'blue' | 'red',
+      totalKills: number,
+      players: { id: number; name: string; kills: number; lv: number }[],
+    ) => {
+      const panel = document.createElement('section');
+      panel.className = 'team-panel ' + team;
+      const heading = document.createElement('div');
+      heading.className = 'team-panel-heading';
+      const name = document.createElement('strong');
+      name.textContent = tr(team.toUpperCase());
+      const score = document.createElement('span');
+      score.textContent = tr(totalKills+' kills');
+      heading.append(name, score);
+      const list = document.createElement('div');
+      list.className = 'team-player-list';
+      if (!players.length) {
+        const empty = document.createElement('div');
+        empty.className = 'team-player-empty';
+        empty.textContent = tr("Waiting for players");
+        list.append(empty);
+      }
+      for (const player of players) {
+        const line = document.createElement('div');
+        line.className = 'team-player-row' + (player.id === selfId ? ' me' : '');
+        const playerName = document.createElement('span');
+        playerName.className = 'team-player-name';
+        playerName.dir='auto';playerName.textContent = player.name;
+        const kills = document.createElement('b');
+        kills.textContent = digits(player.kills);
+        line.append(playerName, kills);
+        list.append(line);
+      }
+      panel.append(heading, list);
+      teamScore.append(panel);
+    };
+
+    buildTeamPanel('blue', message.blueKills, message.blue);
+    buildTeamPanel('red', message.redKills, message.red);
+    return;
+  }
+
+  title.textContent = tr("LEADERBOARD");
+  teamScore.hidden = true;
+  teamScore.replaceChildren();
+  box.hidden = false;
+  const top = message.top;
+  box.style.height = `${top.length * LB_ROW_H}px`;
+  const max = Math.max(1, top[0]?.score ?? 1);
+  const seen = new Set<number>();
+  top.forEach((e, i) => {
+    seen.add(e.id);
+    let r = lbRows.get(e.id);
+    if (!r) {
+      r = makeLbRow();
+      r.el.style.transform = `translateY(${i * LB_ROW_H}px)`;
+      box.append(r.el);
+      lbRows.set(e.id, r);
+    }
+    r.el.style.transform = `translateY(${i * LB_ROW_H}px)`;
+    r.el.className = `lrow${i < 3 ? ` r${i + 1}` : ''}${e.id === selfId ? ' me' : ''}`;
+    r.bar.style.width = `${Math.max(4, (e.score / max) * 100)}%`;
+    r.rk.textContent = digits(i+1);
+    r.nm.dir='auto';r.nm.textContent = e.name;
+    r.lv.textContent = e.lv != null ? tr('Lv'+e.lv,'سطح '+digits(e.lv)) : '';
+    r.sc.textContent = language==='fa'?digits(fmtScore(e.score)).replace('k',' هزار'):fmtScore(e.score);
+  });
+  for (const [id, r] of lbRows) if (!seen.has(id)) { r.el.remove(); lbRows.delete(id); }
+}
+
+// ---------- main loop ----------
+let W = 0, H = 0, dpr = 1, hudTopInset = 0, lastRadarDraw = -Infinity;
+function resize() {
+  W = canvas.clientWidth || window.innerWidth;
+  H = canvas.clientHeight || window.innerHeight;
+  hudTopInset = parseFloat(getComputedStyle(canvas).getPropertyValue('--hud-top-inset')) || 0;
+  const compact = isCompactHud();
+  const cap = compact ? (navigator.hardwareConcurrency <= 4 ? 1 : 1.25) : 2;
+  dpr = Math.min(window.devicePixelRatio || 1, cap);
+  if (window.matchMedia('(pointer: coarse)').matches) input.touchSeen = true;
+  const width = Math.round(W * dpr), height = Math.round(H * dpr);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const radarSize = Math.round(MINIMAP_SIZE * dpr);
+  if (minimapCanvas.width !== radarSize) {
+    minimapCanvas.width = minimapCanvas.height = radarSize;
+    lastRadarDraw = -Infinity;
+  }
+}
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 200));
+window.visualViewport?.addEventListener('resize', resize);
+resize();
+
+const cam = { x: 1600, y: 1600 };
+let lastSent = '', lastSendT = 0, lastInputPoll = -Infinity;
+
+function frame(now: number) {
+  if (playing) requestAnimationFrame(frame);
+  else window.setTimeout(() => requestAnimationFrame(frame), 60);
+  if((!playing||!survivalGameOverEl.hidden)&&!gameMenuPanel.hidden)closeGameMenu();
+  document.body.classList.toggle('in-game', playing);
+  if (!playing) {
+    statusEl.parentElement?.classList.toggle('ready', ws?.readyState === WebSocket.OPEN && !joining);
+    lastSent = ''; lastInputPoll = -Infinity;
+    if (!powerStatus.hidden || !pickupNotice.hidden || powerKey) resetPowerHud();
+    if (!minimapCanvas.hidden) minimapCanvas.hidden = true;
+    audio.update('menu');
+    return;
+  }
+  if (!gameMenuPanel.hidden || !audioPanel.hidden || !tutorialEl.hidden) input.reset();
+  input.update(W, H);
+  // Input and world rendering keep their own cadence, independent of the radar.
+  if (tutorialEl.hidden && networkWarning.hidden && now - lastInputPoll >= 1000 / 60 - 1) {
+    lastInputPoll = now;
+    const msg = `{"t":"input","mx":${input.mx.toFixed(2)},"my":${input.my.toFixed(2)},"a":${input.angle.toFixed(4)},"f":${input.fire ? 1 : 0},"secondary":${input.secondary ? 1 : 0},"spin":${input.spin ? 1 : 0}}`;
+    if (msg !== lastSent || now - lastSendT > 500) {
+      if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount<16384) {ws.send(msg);lastSent=msg;lastSendT=now;}
+    }
+  }
+  if (!networkWarning.hidden) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const view = sample(now) ?? { players: [], bullets: [], shapes: [], zombies: [], downed: [], healthDrops: [], xpDrops: [], pools: [], mode: 'ffa' as GameMode };
+  audio.update(!survivalGameOverEl.hidden ? 'menu' : view.mode !== 'survival' ? 'arena' : view.zombies.some(z => z.bossKind && z.hp > 0) ? 'boss' : 'survival');
+  if (view.mode === 'survival') {
+    if (minimapCanvas.hidden || now - lastRadarDraw >= 100) {
+      minimapCanvas.hidden = false;
+      minimapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawMinimap(minimapCtx, MINIMAP_SIZE, MINIMAP_SIZE, view, selfId);
+      lastRadarDraw = now;
+    }
+  } else if (!minimapCanvas.hidden) minimapCanvas.hidden = true;
+  const self = view.players.find((p) => p.id === selfId);
+  const downedSelf = view.downed.find((p) => p.id === selfId);
+  const cameraTarget = self ?? downedSelf;
+  if (cameraTarget) {
+    const fov = Math.max(0.65, Math.min(1.8, frames[frames.length - 1]?.snap.me.fov ?? 1));
+    const scale = Math.max(Math.min(W, H) / 700, W / 2000, H / 2000) / fov;
+    const t = Math.max(0, (now - recoilStart) / RECOIL_DURATION_MS);
+    const pulse = t < 1 ? Math.sin(Math.PI * t) : 0;
+    cam.x = cameraTarget.x + recoilX * pulse / scale;
+    cam.y = cameraTarget.y + recoilY * pulse / scale;
+  }
+  drawFrame(ctx, W, H, cam, view, selfId, frames[frames.length - 1]?.snap.me.fov ?? 1, false, hudTopInset);
+  drawSticks(ctx, W, H, input);
+}
+for(const select of Array.from(document.querySelectorAll<HTMLSelectElement>('[data-preference]')))select.addEventListener('change',()=>{
+  const key=select.dataset.preference==='language'?'language':'theme';setPreference(key,select.value);
+  if(key==='language'){
+    translateNetworkWarning();
+    setSelectedMode(selectedMode);
+    if (guideDetails.open) renderClassGuide(); else classGuide.replaceChildren();
+    playBtn.textContent=tr(lastDeath&&!deathPanel.hidden?'Play again':'Play');
+    fullscreenBtn.textContent=tr(document.fullscreenElement?'Fullscreen is on':'Enter fullscreen');
+    if(!deathPanel.hidden&&lastDeath)showDeathReport(lastDeath);
+    killFeedEl.replaceChildren();for(const entry of combatHistory.slice(0,3).reverse()){const age=Date.now()-entry.time;if(age>=9500)continue;const row=combatRow(entry);killFeedEl.prepend(row);if(age>=8500)row.classList.add('fade');else window.setTimeout(()=>row.classList.add('fade'),8500-age);window.setTimeout(()=>row.remove(),9500-age);}refreshCombatHistory();
+    pickupNotice.hidden=true;
+    for(const o of Array.from(devClassSelect.options))o.textContent=tr(CLASS_BY_ID[o.value]?.name??o.value);
+    for(const o of Array.from(skinSelect.options))o.textContent=tr(o.value[0].toUpperCase()+o.value.slice(1));
+    hudKey='';optKey='';rewardKey='';powerKey='';
+    statusEl.textContent=playing||ws?.readyState===WebSocket.OPEN?tr('Connected'):tr('Connecting…');
+    const snap=frames[frames.length-1]?.snap;if(snap){updateHud(snap.me,snap.survival);updatePowerHud(snap);}
+    if(lastLeaderboard)renderLeaderboard(lastLeaderboard);
+    if(!gameMenuPanel.hidden)updateGameMenu();
+  }
+});
+requestAnimationFrame(frame);
+finishLoading();
+connect();

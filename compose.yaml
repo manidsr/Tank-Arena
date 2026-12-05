@@ -1,0 +1,26 @@
+services:
+  game:
+    build: .
+    restart: unless-stopped
+    environment:
+      DIEP_DEV_CHEATS: "0"
+      DIEP_MAX_PLAYERS: "64"
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      GAME_DOMAIN: "${GAME_DOMAIN:-:8080}"
+      SITE_DOMAIN: "${SITE_DOMAIN:-:80}"
+    depends_on: [game]
+    ports:
+      - "80:80"
+      - "8080:8080"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./website:/srv/website:ro
+      - certificates:/data
+      - caddy_config:/config
+volumes:
+  certificates:
+  caddy_config:

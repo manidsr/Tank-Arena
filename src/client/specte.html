@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tank Arena Spectator</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #101720; color: white; font: 15px system-ui, sans-serif; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    nav { position: fixed; top: 12px; left: 12px; display: flex; gap: 8px; align-items: center; padding: 8px; border-radius: 10px; background: #101720df; }
+    select, button { padding: 7px 10px; border: 1px solid #8193a5; border-radius: 6px; background: #243746; color: white; font: inherit; }
+    #status { padding-inline: 6px; }
+  </style>
+</head>
+<body>
+  <canvas id="map" aria-label="Live full arena"></canvas>
+  <nav>
+    <label for="mode">Watch</label>
+    <select id="mode">
+      <option value="ffa">Free for All</option>
+      <option value="teams">Team Mode</option>
+      <option value="survival">Co-op Survival</option>
+      <option value="royale">Battle Royale</option>
+    </select>
+    <button id="fullscreen" type="button">Full screen</button>
+    <span id="status" role="status">Connecting</span>
+  </nav>
+  <script src="/specte.js"></script>
+</body>
+</html>

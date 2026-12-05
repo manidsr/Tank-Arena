@@ -1,0 +1,11 @@
+**
+!package.json
+!package-lock.json
+!Dockerfile
+!tsconfig.json
+!scripts/
+!scripts/**
+!src/
+!src/**
+!kenney_ui-pack/
+!kenney_ui-pack/**

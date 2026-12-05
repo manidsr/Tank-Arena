@@ -1,0 +1,917 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1b1b1f">
+<title>Tank Arena</title>
+<style>
+  :root { color-scheme: dark; --ui: #2b2b33; --ui2: #44444f; --fg: #f2f2f5; --accent: #2a8fd6; --hud-top-inset: env(safe-area-inset-top, 0px); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none;
+    background: #1b1b1f; color: var(--fg); font: 14px/1.3 system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100dvh; display: block; touch-action: none; }
+  .hud { position: fixed; pointer-events: none; }
+  #minimap { position: fixed; left: max(10px, env(safe-area-inset-left)); top: 50%;
+    transform: translateY(-50%); width: 176px; height: 176px; z-index: 6;
+    border: 1px solid #d5edf066; border-radius: 12px; background: #081016e8;
+    box-shadow: 0 5px 20px #0009; pointer-events: none; }
+  #minimap[hidden] { display: none !important; }
+  @media (max-width: 600px) { #minimap { width: 126px; height: 126px; left: 7px; } }
+  @media (max-height: 520px) { #minimap { width: 116px; height: 116px; top: 53%; } }
+
+  /* ---------- Leaderboard ---------- */
+  #lb { top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); width: 260px;
+    background: linear-gradient(160deg, #14141bcc, #1f1f2acc); border: 1px solid #ffffff22; border-radius: 10px;
+    padding: 8px 8px 6px; font-size: 12px; backdrop-filter: blur(4px); box-shadow: 0 4px 18px #0006; }
+  #lb h4 { margin: 0 0 6px; font-size: 11px; letter-spacing: .22em; text-align: center; font-weight: 800;
+    background: linear-gradient(90deg, #ffd86b, #ff9d5c, #ffd86b); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text;
+    color: transparent; animation: sheen 4s linear infinite; }
+  #lbrows { position: relative; }
+  #teamscore { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 7px; margin: 0 0 6px; }
+  #teamscore[hidden] { display: none !important; }
+  .team-panel { min-width: 0; border-radius: 7px; padding: 6px; background: #09090dcc; border: 1px solid #ffffff22; }
+  .team-panel.blue { border-color: #36b8f066; }
+  .team-panel.red { border-color: #ef5a6666; }
+  .team-panel-heading { display: flex; flex-direction: column; gap: 1px; align-items: center; margin-bottom: 5px; font-size: 10px; }
+  .team-panel.blue .team-panel-heading { color: #8bdfff; }
+  .team-panel.red .team-panel-heading { color: #ff9ca2; }
+  .team-panel-heading span { color: #fff; font-size: 9px; }
+  .team-player-list { display: grid; gap: 3px; }
+  .team-player-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px; border-radius: 4px; background: #ffffff0b; font-size: 10px; }
+  .team-player-row.me { outline: 1px solid #ffffff66; }
+  .team-player-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .team-player-empty { min-height: 24px; text-align: center; color: #aaa; font-size: 9px; }
+  .survival-score { display: block !important; padding: 6px; border-radius: 7px; background: #101c16; border: 1px solid #61a56c66; }
+  .survival-summary { display: grid; gap: 3px; text-align: center; padding-bottom: 6px; border-bottom: 1px solid #ffffff22; }
+  .survival-summary strong { color: #b3f28f; font-size: 17px; letter-spacing: .08em; }
+  .survival-summary span { color: #d6e8d5; font-size: 9px; font-weight: 800; }
+  .survival-roster { display: grid; gap: 3px; padding-top: 5px; }
+  .survival-player-row { display: flex; justify-content: space-between; gap: 6px; padding: 4px 5px; border-radius: 4px; background: #ffffff0b; font-size: 10px; }
+  .survival-player-row.me { outline: 1px solid #b3f28f88; }
+  .survival-player-row.out { opacity: .48; }
+  .survival-player-row.downed { color: #ffe18a; background: #8e652422; border: 1px solid #eec36b55; }
+  #lbrows[hidden] { display: none !important; }
+  .lrow { position: absolute; left: 0; right: 0; height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 6px;
+    border-radius: 6px; overflow: hidden; transition: transform .45s cubic-bezier(.3,1.2,.4,1); animation: lbin .4s ease-out; }
+  .lrow .bar { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, #ffffff30, #ffffff08);
+    transition: width .5s ease; border-radius: 6px; }
+  .lrow > span { position: relative; white-space: nowrap; }
+  .lrow .rk { width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; background: #ffffff1a; font-weight: 800; font-size: 11px; flex: none; }
+  .lrow .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; font-weight: 600; text-shadow: 0 1px 2px #000a; }
+  .lrow .lv { font-size: 10px; opacity: .75; padding: 1px 5px; border-radius: 8px; background: #0005; flex: none; }
+  .lrow .sc { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; flex: none; }
+  .lrow.r1 .rk { background: linear-gradient(135deg, #ffe27a, #e0a020); color: #3a2800; box-shadow: 0 0 8px #ffcc4daa; }
+  .lrow.r2 .rk { background: linear-gradient(135deg, #f0f0f5, #9a9aa8); color: #222; }
+  .lrow.r3 .rk { background: linear-gradient(135deg, #f0b27a, #a8642c); color: #2a1500; }
+  .lrow.r1 .bar { background: linear-gradient(90deg, #ffd35a66, #ffd35a10); }
+  .lrow.me { outline: 1.5px solid #7fd8ff; background: #7fd8ff18; }
+  .lrow.me .nm { color: #9fe3ff; }
+  @keyframes lbin { from { opacity: 0; margin-left: 20px; } to { opacity: 1; margin-left: 0; } }
+  @keyframes sheen { to { background-position: 200% 0; } }
+
+  /* ---------- XP bar ---------- */
+  #xp { left: 50%; bottom: max(8px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(340px, 56vw); }
+  #xp .bar { height: 16px; border-radius: 8px; background: #0007; overflow: hidden; border: 2px solid #0009; position: relative; }
+  #xp .fill { height: 100%; width: 0; transition: width .35s ease-out;
+    background: linear-gradient(90deg, #f5c542, #fff08a, #f5c542); background-size: 200% 100%; animation: sheen 2.5s linear infinite; }
+  #xp .txt { text-align: center; font-size: 12px; margin-top: 2px; text-shadow: 0 1px 2px #000; }
+  #xp.lvl .bar { animation: lvlpulse .9s ease-out; }
+  @keyframes lvlpulse { 0% { box-shadow: 0 0 0 0 #ffe36aee; transform: scale(1); } 30% { transform: scale(1.08); }
+    100% { box-shadow: 0 0 0 22px #ffe36a00; transform: scale(1); } }
+
+  /* ---------- Non-blocking Survival reward cards ---------- */
+  #reward-panel { top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(520px, calc(100vw - 32px));
+    z-index: 14; padding: 8px; border: 1px solid #ffe28a66; border-radius: 10px; background: #171a20ef;
+    box-shadow: 0 8px 28px #0009; pointer-events: none; }
+  #reward-panel[hidden] { display: none !important; }
+  #reward-panel .reward-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px;
+    color: #fff0ae; font-size: 10px; font-weight: 900; letter-spacing: .12em; }
+  #reward-panel .reward-heading span:last-child { color: #fff; font-variant-numeric: tabular-nums; letter-spacing: 0; }
+  #reward-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+  .reward-card { min-width: 0; min-height: 74px; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 7px;
+    border: 1px solid #ffffff2e; border-radius: 8px; background: #2a303b; color: #f6f4ea; text-align: left; pointer-events: auto; }
+  .reward-card:active { transform: scale(.97); }
+  .reward-card .reward-rarity { font-size: 8px; font-weight: 950; letter-spacing: .1em; color: #cbd5e1; }
+  .reward-card strong { font-size: 12px; line-height: 1.1; }
+  .reward-card small { color: #d6dbe4; font-size: 9px; line-height: 1.2; }
+  .reward-card.rarity-rare { border-color: #67baffaa; background: #18334c; }
+  .reward-card.rarity-rare .reward-rarity { color: #7bc6ff; }
+  .reward-card.rarity-epic { border-color: #c38affbb; background: #36234d; }
+  .reward-card.rarity-epic .reward-rarity { color: #d4a6ff; }
+  .reward-card.rarity-legendary { border-color: #ffd46bbb; background: #4a3518; }
+  .reward-card.rarity-legendary .reward-rarity { color: #ffe28a; }
+
+  /* ---------- Co-op Survival game-over results ---------- */
+  #survival-gameover { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px;
+    background: #05080dcc; backdrop-filter: blur(5px); pointer-events: auto; }
+  #survival-gameover[hidden] { display: none !important; }
+  .survival-gameover-card { width: min(440px, 94vw); max-height: 90dvh; overflow: auto; padding: 22px; border: 1px solid #ff927b88;
+    border-radius: 16px; background: linear-gradient(155deg, #29232a, #151a22 72%); box-shadow: 0 18px 70px #000c; text-align: center; }
+  .survival-gameover-kicker { margin: 0; color: #ffad8c; font-size: 10px; font-weight: 950; letter-spacing: .2em; }
+  .survival-gameover-card h1 { margin: 5px 0; color: #fff0e8; font-size: clamp(25px, 6vw, 36px); letter-spacing: .04em; }
+  .survival-gameover-copy { margin: 4px 0 16px; color: #d3c8c8; font-size: 13px; }
+  .survival-over-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin: 12px 0; }
+  .survival-over-stats > div { padding: 10px 5px; border: 1px solid #ffffff18; border-radius: 9px; background: #070b1088; }
+  .survival-over-stats strong { display: block; color: #ffe0a0; font-size: 23px; font-variant-numeric: tabular-nums; }
+  .survival-over-stats span { color: #b9c1ca; font-size: 9px; font-weight: 850; letter-spacing: .12em; }
+  #survival-over-roster { display: grid; gap: 5px; margin: 12px 0 16px; text-align: left; }
+  .survival-final-row { display: flex; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; background: #ffffff0b; font-size: 11px; }
+  .survival-final-row b { color: #ffdca2; white-space: nowrap; }
+  #survival-restart { width: 100%; min-height: 46px; border: 1px solid #ffad8c66; border-radius: 9px;
+    background: linear-gradient(180deg, #bd604c, #833c39); color: white; font-weight: 950; letter-spacing: .05em; }
+  #survival-restart:disabled { opacity: .65; }
+  .survival-gameover-note { display: block; margin-top: 9px; color: #aeb4bf; font-size: 10px; }
+
+  /* ---------- Level-up toast ---------- */
+  #toast { left: 50%; top: 24%; transform: translateX(-50%); text-align: center; opacity: 0; white-space: nowrap; }
+  #toast .big { font-size: clamp(26px, 6vw, 44px); font-weight: 900; letter-spacing: .06em; color: #fff3a8;
+    text-shadow: 0 0 18px #ffb300cc, 0 3px 0 #a86a00, 0 5px 10px #000a; }
+  #toast .sub { max-width: 88vw; white-space: normal; font-size: 14px; line-height: 1.25; margin: 2px auto 0; text-shadow: 0 1px 3px #000; color: #fff; }
+  #toast.go { animation: toast 2s ease-out forwards; }
+  @keyframes toast {
+    0% { opacity: 0; transform: translateX(-50%) scale(.3); }
+    14% { opacity: 1; transform: translateX(-50%) scale(1.18); }
+    24% { transform: translateX(-50%) scale(1); }
+    78% { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+    100% { opacity: 0; transform: translateX(-50%) translateY(-34px) scale(1); } }
+
+  /* ---------- Class evolution buttons ---------- */
+  #classes { top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); display: flex; flex-wrap: wrap; gap: 6px; max-width: 60vw; align-items: center; }
+  #classes .evo { width: 100%; font-size: 11px; letter-spacing: .2em; font-weight: 800; color: #9fe3ff; text-shadow: 0 0 8px #2a8fd6; animation: lbin .4s ease-out; }
+  #classes button { pointer-events: auto; background: linear-gradient(180deg, #3aa4ee, #1f78bd); font-weight: 700;
+    animation: pop .5s cubic-bezier(.2,1.6,.4,1) backwards, glow 1.6s ease-in-out .5s infinite; }
+  #classes button:active { transform: scale(.94); }
+  #classes { max-width: min(760px, 72vw); gap: 9px; }
+  #classes .evo { margin-bottom: 2px; }
+  #classes button.evo-card { width: 112px; min-height: 108px; padding: 5px 7px 7px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 2px solid #111820; border-radius: 8px; background: linear-gradient(180deg,#f7f7f7,#d6d6d6); color: #30343a; box-shadow: 0 2px 0 #0008, inset 0 1px 0 #fff; text-shadow: 0 1px 0 #fff8; }
+  #classes .evo-preview { display: block; width: 100px; height: 72px; object-fit: contain; image-rendering: auto; }
+  #classes .evo-name { font-size: 12px; line-height: 1.15; font-weight: 800; text-align: center; }
+  #classes button.evo-card:active { transform: scale(.95); }
+  @media (max-width: 600px) {
+    #classes { max-width: calc(100vw - 16px); gap: 5px; }
+    #classes button.evo-card { width: 88px; min-height: 91px; padding: 3px; }
+    #classes .evo-preview { width: 80px; height: 59px; }
+    #classes .evo-name { font-size: 10px; }
+  }
+  /* ---------- Host-only developer tools ---------- */
+  #devtools { position: fixed; right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); z-index: 30; pointer-events: auto; }
+  #devtools[hidden] { display: none !important; }
+  #devtoggle { width: auto; padding: 7px 11px; border: 1px solid #7de0a5aa; background: #173d2c; color: #aaffc8; font-size: 11px; font-weight: 900; letter-spacing: .08em; }
+  #devpanel { display: none; position: absolute; right: 0; bottom: 42px; width: min(250px, 88vw); padding: 12px; gap: 8px; background: #171d1bee; border: 1px solid #7de0a5aa; border-radius: 10px; box-shadow: 0 8px 30px #000a; }
+  #devtools.open #devpanel { display: grid; }
+  #devpanel select { width: 100%; padding: 9px; border: 1px solid #ffffff33; border-radius: 6px; background: #252d31; color: var(--fg); font: inherit; }
+  #devpanel button { width: 100%; background: #24784a; color: white; font-weight: 800; }
+  #devpanel small { color: #b6d9c4; line-height: 1.35; }
+  @keyframes pop { from { opacity: 0; transform: scale(.3) translateY(-10px); } to { opacity: 1; transform: none; } }
+  @keyframes glow { 0%, 100% { box-shadow: 0 0 0 0 #4db3ff00; } 50% { box-shadow: 0 0 14px 2px #4db3ffaa; } }
+
+  button { font: inherit; color: var(--fg); background: var(--ui2); border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer; touch-action: manipulation; }
+  button:disabled { opacity: .5; cursor: default; }
+
+  /* ---------- Menu ---------- */
+  #menu { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000a; padding: 12px; }
+  #menu.hide { display: none; }
+  .card { background: var(--ui); border-radius: 12px; padding: 18px; width: min(420px, 94vw); max-height: 96dvh; overflow: auto; text-align: center; touch-action: pan-y; animation: pop .4s ease-out; }
+  .card h1 { margin: 0 0 6px; font-size: 24px; }
+  .card input { width: 100%; font: inherit; font-size: 16px; padding: 10px; border-radius: 6px; border: 2px solid var(--ui2); background: #1b1b1f; color: var(--fg); margin: 8px 0; user-select: text; -webkit-user-select: text; }
+  .card button { width: 100%; font-size: 16px; background: var(--accent); }
+  /* Main actions must be separate full-width rows, never adjacent inline controls. */
+  .card > #play, .card > #fullscreen-btn {
+    display: block;
+    width: 100%;
+    margin: 8px 0 0;
+  }
+  .card > #play { margin-top: 10px; }
+  .card > #fullscreen-btn { margin-top: 8px; }
+  .small { font-size: 12px; opacity: .8; margin: 8px 0 0; }
+  #status { min-height: 1.3em; }
+  #msg { color: #ffb86b; min-height: 1.3em; }
+  #lan code { background: #0006; padding: 1px 5px; border-radius: 4px; user-select: text; -webkit-user-select: text; }
+
+  /* ---------- Match mode picker ---------- */
+  #mode-heading { margin: 10px 0 0; font-size: 13px; font-weight: 900; letter-spacing: .08em; color: #e5edf6; text-transform: uppercase; }
+  #mode-select { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; margin: 7px 0 0; }
+  #mode-select button { width: 100%; min-width: 0; padding: 10px 4px; border: 1px solid #ffffff26;
+    background: #16191f; color: #dfe8f0; font-size: 12px; font-weight: 900; line-height: 1.2; }
+  #mode-select button.selected { border: 2px solid #7edbff; background: linear-gradient(180deg,#245a7d,#173b55); color: white;
+    box-shadow: 0 0 0 2px #39a9df22, 0 4px 14px #0005; }
+  #mode-help { min-height: 2.6em; margin: 5px 0 9px; color: #c9d0db; font-size: 11px; }
+
+
+  /* ---------- Arena kill feed ---------- */
+  #killfeed { left: max(10px, env(safe-area-inset-left)); bottom: calc(env(safe-area-inset-bottom) + 66px); width: min(300px, 42vw);
+    display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+  .killfeed-row { padding: 6px 9px; border-radius: 7px; background: #17171dcc; border: 1px solid #ffffff20;
+    color: #f4f4f6; font-size: 11px; line-height: 1.25; text-align: right; text-shadow: 0 1px 2px #000; opacity: 1;
+    transition: opacity .8s ease; overflow-wrap: anywhere; }
+  .killfeed-row.fade { opacity: 0; }
+  /* ---------- Death report ---------- */
+  #deathpanel[hidden] { display: none !important; }
+  #deathpanel { margin: 10px 0 12px; padding: 12px; border: 1px solid #ff8a7a66; border-radius: 10px;
+    background: linear-gradient(150deg,#3c2024,#241b22); text-align: left; }
+  #deathpanel h2 { margin: 0 0 4px; color: #ff9b8f; font-size: 22px; letter-spacing: .06em; }
+  #deathkiller { font-size: 16px; font-weight: 800; }
+  #deathclass { margin: 3px 0 10px; color: #c9c9d2; font-size: 12px; }
+  #deathstats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+  .death-stat { min-width: 0; padding: 8px 5px; border-radius: 7px; background: #09090c88; text-align: center; }
+  .death-stat strong { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .death-stat span { display: block; margin-top: 2px; color: #b9b9c5; font-size: 10px; }
+  #deathpanel h3 { margin: 12px 0 5px; font-size: 11px; letter-spacing: .12em; color: #c9d7e5; }
+  #deathfeed { display: grid; gap: 3px; }
+  .death-feed-row { padding: 4px 6px; border-radius: 5px; background: #0004; font-size: 11px; overflow-wrap: anywhere; }
+  /* ---------- Class guide ---------- */
+  #classguide-details { margin-top: 12px; border-top: 1px solid #ffffff22; padding-top: 8px; text-align: left; }
+  #classguide-details summary { cursor: pointer; color: #a9dcff; font-weight: 800; padding: 5px 0; }
+  #classguide { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; margin-top: 8px; }
+  .guide-class { min-width: 0; padding: 8px; border-radius: 7px; background: #17171d; border: 1px solid #ffffff14; }
+  .guide-heading { display: flex; justify-content: space-between; gap: 4px; align-items: baseline; }
+  .guide-heading strong { font-size: 12px; }
+  .guide-heading span { color: #9edbff; font-size: 9px; text-align: right; }
+  .guide-class p { margin: 4px 0 0; font-size: 10px; color: #c7c7d0; line-height: 1.3; }
+  .guide-class p.guide-strength { color: #91e2a8; }
+  .guide-class p.guide-bonus { color: #8fdcff; font-weight: 800; }
+  .guide-class p.guide-tradeoff { color: #ffc28e; }
+  /* ---------- Evolution cards: readable strengths and trade-offs ---------- */
+  #classes button.evo-card { width: 124px; min-height: 144px; padding: 4px 6px 6px; gap: 2px; }
+  #classes .evo-preview { width: 106px; height: 64px; }
+  #classes .evo-role { color: #17608b; font-size: 9px; font-weight: 900; text-transform: uppercase; letter-spacing: .05em; }
+  #classes .evo-strength, #classes .evo-tradeoff { width: 100%; font-size: 9px; line-height: 1.15; text-align: left; font-weight: 650; }
+  #classes .evo-strength { color: #16733a; }
+  #classes .evo-bonus { width: 100%; color: #07577f; font-size: 9px; line-height: 1.15; text-align: left; font-weight: 900; }
+  #classes .evo-tradeoff { color: #9b4f16; }
+  @media (max-width: 600px) {
+    #killfeed { width: min(230px, 56vw); }
+    .killfeed-row { font-size: 10px; padding: 4px 6px; }
+    #classguide { grid-template-columns: 1fr; }
+    #classes button.evo-card { width: 100px; min-height: 132px; }
+    #classes .evo-preview { width: 88px; height: 54px; }
+    #classes .evo-strength, #classes .evo-tradeoff { font-size: 8px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+
+  #lb h4 button {
+    width: 100%; padding: 0; border: 0; background: transparent; color: inherit;
+    font: inherit; letter-spacing: inherit; text-align: inherit; pointer-events: none;
+  }
+  /* Compact touch-first HUD: keep the arena clear and let players open panels on demand. */
+  @media (pointer: coarse), (max-width: 760px) {
+    #lb { width: min(164px, 44vw); max-height: 36dvh; overflow: auto; padding: 6px; border-radius: 8px; font-size: 10px; }
+    #lb h4 { margin-bottom: 3px; font-size: 10px; letter-spacing: .14em; }
+    #lb h4 button { pointer-events: auto; }
+    #lb h4 button::after { content: "⌄"; margin-left: 6px; color: #ffffff99; }
+    #lb.mobile-collapsed h4 button::after { content: "›"; }
+    #lb.mobile-collapsed #lbrows, #lb.mobile-collapsed #teamscore { display: none !important; }
+    #lbrows { max-height: 30dvh; overflow: auto; }
+    .lrow { height: 21px; gap: 4px; padding: 0 4px; }
+    .lrow .rk { width: 15px; height: 15px; line-height: 15px; font-size: 9px; }
+    .lrow .lv { display: none; }
+    .lrow .sc { min-width: 26px; font-size: 10px; }
+    #teamscore { max-height: 30dvh; overflow: auto; }
+    #teamscore .team-panel { padding: 4px; }
+    .team-panel-heading { font-size: 9px; }
+    .team-player-row, .survival-player-row { font-size: 9px; padding: 3px 4px; }
+    .survival-summary { gap: 2px; padding-bottom: 4px; }
+    .survival-summary strong { font-size: 14px; }
+    .survival-summary span { font-size: 8px; }
+
+    #minimap { left: max(7px, env(safe-area-inset-left)); width: 104px; height: 104px; border-radius: 9px; }
+    #fullscreen-btn {
+      display: block; margin-top: 7px; padding: 8px 10px;
+      border: 1px solid #ffffff28; background: #151d28; color: #c4d9e8;
+      font-size: 11px; font-weight: 750; letter-spacing: .02em;
+    }
+
+    #classes { display: none; }
+    body.choosing-class #classes { display: flex; }
+    #classes {
+      top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+      display: flex; flex-wrap: nowrap; justify-content: center; align-items: stretch; gap: 5px;
+      width: calc(100vw - 16px); max-width: 620px; max-height: 98px;
+      overflow-x: auto; overflow-y: hidden; padding: 5px;
+      border: 1px solid #ffffff24; border-radius: 9px;
+      background: #10151def; box-shadow: 0 5px 18px #0008; scrollbar-width: none;
+    }
+    #classes::-webkit-scrollbar { display: none; }
+    #classes .evo { flex: 0 0 auto; width: auto; margin: 0 2px 0 0; align-self: center; font-size: 9px; letter-spacing: .12em; }
+    #classes button.evo-card {
+      flex: 0 0 82px; width: 82px; min-height: 82px; height: 82px;
+      padding: 3px; gap: 1px; border-radius: 7px; animation: none;
+      box-shadow: 0 1px 0 #0008, inset 0 1px 0 #fff;
+    }
+    #classes .evo-preview { width: 66px; height: 40px; }
+    #classes .evo-name { font-size: 9px; line-height: 1.1; }
+    #classes .evo-role { font-size: 7px; }
+    #classes .evo-strength, #classes .evo-tradeoff { display: none; }
+    #classes .evo-bonus { font-size: 7px; line-height: 1.1; }
+    body.choosing-class #lb { top: calc(env(safe-area-inset-top) + 108px); }
+    #classes { display: none; }
+    body.choosing-class #classes { display: flex; }
+
+    #reward-panel { top: auto; bottom: max(48px, calc(env(safe-area-inset-bottom) + 44px)); width: calc(100vw - 14px); padding: 6px; }
+    #reward-panel .reward-heading { margin-bottom: 4px; font-size: 9px; }
+    #reward-cards { gap: 5px; }
+    .reward-card { min-height: 64px; padding: 6px; border-radius: 7px; }
+    .reward-card strong { font-size: 10px; }
+    .reward-card small { font-size: 8px; }
+    #xp { width: min(220px, 48vw); bottom: max(7px, env(safe-area-inset-bottom)); }
+    #xp .bar { height: 10px; border-width: 1px; border-radius: 6px; }
+    #xp .txt { margin-top: 1px; font-size: 9px; }
+    #killfeed {
+      width: min(180px, 43vw); max-height: 19dvh; overflow: hidden; gap: 3px;
+    }
+    .killfeed-row { padding: 3px 5px; font-size: 9px; line-height: 1.2; }
+    .killfeed-row:nth-child(n+3) { display: none; }
+    #toast { top: 19%; width: 92vw; white-space: normal; }
+    #toast .big { font-size: clamp(22px, 7vw, 34px); }
+    #toast .sub { font-size: 11px; }
+
+    #menu { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
+    .card {
+      width: min(480px, 96vw);
+      max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px);
+      padding: 14px; border-radius: 10px;
+    }
+    .card h1 { font-size: 21px; }
+    #mode-select { gap: 5px; margin-top: 8px; }
+    #mode-select button { min-height: 50px; padding: 8px 3px; font-size: 10px; }
+    #mode-select button small { font-size: 8px; line-height: 1.15; }
+    #mode-help { min-height: 2.2em; font-size: 10px; }
+    .small { font-size: 10px; line-height: 1.35; }
+    #classguide-details { margin-top: 8px; }
+  }
+
+  @media (max-height: 620px) and (pointer: coarse) {
+    #lb { max-height: 42dvh; }
+    #classes { max-height: 92px; }
+    #classes button.evo-card { height: 76px; min-height: 76px; }
+    .card { padding: 10px; }
+    .card .small { margin-top: 5px; }
+  }
+
+  /* Touch-first layout: independent controls and a clear central play area. */
+  #mobile-vitals, #evolve-toggle { display:none; }
+  #tutorial { position:fixed; inset:0; z-index:90; display:grid; place-items:center; padding:18px; background:#06101ac9; }
+  #tutorial[hidden] { display:none; }
+  .tutorial-card { width:min(440px,100%); padding:28px; border:2px solid #6bcafa; border-radius:20px; background:#142539; color:#f4faff; box-shadow:0 24px 80px #000b; text-align:center; }
+  #tutorial-progress { color:#8ee4ff; font-weight:850; letter-spacing:.12em; }
+  .tutorial-card h2 { margin:14px 0 10px; font-size:clamp(26px,6vw,36px); }
+  .tutorial-card p { margin:0 0 24px; font-size:17px; line-height:1.55; }
+  #tutorial-next { min-height:50px; min-width:150px; padding:10px 24px; border:0; border-radius:12px; background:#35b9e9; color:#061523; font-size:17px; font-weight:900; }
+  body:not(.in-game) #lb, body:not(.in-game) #xp, body:not(.in-game) #classes,
+  body:not(.in-game) #reward-panel, body:not(.in-game) #killfeed { display:none !important; }
+  @media (pointer: coarse), (max-width: 760px) {
+    #menu { z-index: 35; touch-action: pan-y; background: radial-gradient(ellipse at top,#1d3652ee,#080e18f5 70%); }
+    html, body { touch-action: auto; }
+    .card { touch-action: pan-y; overscroll-behavior: contain; background: #172231; border:1px solid #35465a; border-radius:20px; padding:20px; box-shadow:0 16px 65px #0008; }
+    .card h1 { font-size:clamp(26px,7vw,36px); letter-spacing:-.035em; color:#f4f9ff; }
+    .card input { min-height:50px; background:#101925; border:1px solid #46566a; border-radius:12px; padding:12px; }
+    .card > #play { min-height:52px; border-radius:12px; background:linear-gradient(135deg,#37b7e5,#2469cb); font-weight:900; }
+    .card > #fullscreen-btn { min-height:44px; border-radius:12px; }
+    #mode-select { grid-template-columns:1fr; gap:8px; }
+    #mode-select button { min-height:52px; text-align:left; padding:10px 13px; font-size:12px; border-radius:11px; }
+    #mode-select button br { display:none; }
+    #mode-select button small { display:block; margin-top:3px; font-size:11px; font-weight:500; color:#c2d0e1; }
+    #mode-help { font-size:12px; min-height:0; }
+    .small { font-size:12px; }
+    #classguide-details summary { min-height:44px; display:flex; align-items:center; }
+    #lb { z-index:12; top:calc(env(safe-area-inset-top) + 8px); right:calc(env(safe-area-inset-right) + 8px); width:min(165px,45vw); max-height:42dvh; background:#101a27f2; border-color:#8aa6bd55; }
+    #lb h4 { margin:0; color:#e4efff; background:none; animation:none; letter-spacing:.055em; }
+    #lb h4 button { min-height:40px; color:#e4efff; }
+    #lb:not(.mobile-collapsed) { pointer-events:auto; touch-action:pan-y; }
+    #lbrows,#teamscore { touch-action:pan-y; }
+    .lrow { height:24px; }
+    #minimap { top:calc(env(safe-area-inset-top) + 65px); left:calc(env(safe-area-inset-left) + 8px); transform:none; width:84px; height:84px; }
+    #xp { width:min(310px,65vw); bottom:calc(env(safe-area-inset-bottom) + 9px); padding:5px 8px; border:1px solid #ffffff25; border-radius:12px; background:#111b28dc; }
+    #xp .bar { height:9px; }
+    #xp .txt { font-size:10px; font-weight:750; }
+    body.in-game #mobile-vitals { display:grid; position:fixed; top:calc(env(safe-area-inset-top) + 8px); left:calc(env(safe-area-inset-left) + 8px); width:min(150px,39vw); padding:7px 9px; gap:4px; border:1px solid #ffffff30; border-radius:11px; background:#101a27ed; z-index:7; pointer-events:none; }
+    #mobile-vitals span { font-size:10px; font-weight:850; font-variant-numeric:tabular-nums; }
+    #mobile-vitals .track { background:#050b13; height:7px; border-radius:6px; overflow:hidden; }
+    #mobile-hpfill { width:100%; height:100%; background:#77db88; transition:width .12s; }
+    #mobile-vitals.low #mobile-hpfill { background:#ff6a6a; }
+    #evolve-toggle { min-height:44px; min-width:55px; padding:8px 10px; border:1px solid #ffffff40; border-radius:12px; background:#142132eb; font-size:11px; font-weight:850; touch-action:none; }
+    body.in-game.choosing-class #evolve-toggle { display:block; pointer-events:auto; background:#29bce9; color:#061523; border:2px solid #fff; padding:12px 20px; font-size:16px; box-shadow:0 0 24px #29bce999; animation:glow 1.6s ease-in-out infinite; }
+    body.choosing-class #classes { display:none; }
+    body.choosing-class.evolution-open #classes { display:flex; pointer-events:auto; touch-action:pan-y; top:calc(env(safe-area-inset-top) + 68px); left:50%; justify-content:center; flex-wrap:wrap; width:calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 16px); max-height:min(56dvh,420px); overflow-y:auto; padding:14px; gap:12px; border:2px solid #66d8ff; border-radius:18px; background:#10243af5; box-shadow:0 12px 50px #000b,0 0 22px #36bce966; z-index:15; }
+    body.choosing-class.evolution-open #classes .evo { display:block; flex:0 0 100%; margin:0; color:#fff; font-size:15px; text-align:center; }
+    #classes .evo { display:none; }
+    #classes button.evo-card { flex:0 0 146px; width:146px; height:154px; min-height:154px; border-radius:12px; }
+    #classes .evo-preview { width:118px; height:75px; }
+    #classes .evo-name { font-size:15px; }
+    #classes .evo-role,#classes .evo-bonus { font-size:9px; }
+    body.choosing-class #lb { top:calc(env(safe-area-inset-top) + 8px); }
+    #reward-panel { top:calc(env(safe-area-inset-top) + 65px); bottom:auto; width:min(460px,calc(100vw - 20px)); border-radius:14px; padding:10px; }
+    body.evolution-open #reward-panel { top:calc(env(safe-area-inset-top) + 210px); }
+    #reward-cards { gap:6px; }
+    .reward-card { min-height:108px; padding:8px; border-radius:10px; }
+    .reward-card strong { font-size:12px; }
+    .reward-card small { font-size:10px; line-height:1.25; }
+    .reward-card .reward-rarity { font-size:9px; }
+    #killfeed { max-height:68px; width: min(150px,39vw); z-index:5; }
+    #devtools { bottom:calc(env(safe-area-inset-bottom) + 58px); right:calc(env(safe-area-inset-right) + 8px); }
+    #devtoggle { min-height:44px; }
+    #survival-gameover,.survival-gameover-card { touch-action:pan-y; }
+  }
+  @media (max-height:520px) and (pointer:coarse), (max-height:520px) and (max-width:900px) {
+    #mode-select { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    #mode-select button { text-align:center; padding:8px; }
+    .card { padding:14px; }
+    #minimap { width:65px; height:65px; top:calc(env(safe-area-inset-top) + 58px); }
+    #reward-panel { width:min(390px,52vw); top:calc(env(safe-area-inset-top) + 55px); }
+    .reward-card { min-height:80px; }
+    body.evolution-open #reward-panel { top:calc(env(safe-area-inset-top) + 190px); }
+  }
+  #audio-hud { display:none; position:fixed; z-index:13; left:max(10px,env(safe-area-inset-left)); bottom: max(12px,env(safe-area-inset-bottom)); background:#142131e8; color:white; border:1px solid #ffffff55; min-height:44px; border-radius:12px; font-weight:800; }
+  body.in-game #audio-hud { display:block; }
+  #audio-menu { background:#26374b; min-height:44px; margin-top:8px; }
+  #audio-panel { position:fixed; inset:0; z-index:60; display:grid; place-items:center; background:#060d17b8; padding:16px; touch-action:pan-y; }
+  #audio-panel[hidden] { display:none; }
+  .audio-card { width:min(340px,94vw); max-height:90dvh; overflow:auto; background:#172231; border:1px solid #52657b; padding:20px; border-radius:16px; box-shadow:0 15px 45px #0008; touch-action:pan-y; }
+  .audio-card h2 { margin:0 0 14px; font-size:22px; }
+  .audio-card label { display:block; margin:12px 0; font-weight:700; }
+  .audio-card input[type=range] { display:block; width:100%; height:40px; accent-color:#4bc4ef; touch-action:pan-y; }
+  .audio-card input[type=checkbox] { accent-color:#4bc4ef; width:20px; height:20px; vertical-align:middle; }
+  .audio-card button { min-height:44px; width:100%; margin-top:7px; background:#2469ad; font-weight:800; }
+  @media (pointer:coarse), (max-width:760px) { #audio-hud { top:calc(env(safe-area-inset-top) + 158px); bottom:auto; left:calc(env(safe-area-inset-left) + 8px); min-height:42px; font-size:11px; } }
+  #shop-toggle {position:fixed;z-index:16;left:50%;bottom:65px;transform:translateX(-50%);background:#205c82;min-height:44px;font-weight:900;}
+  #shop-toggle[hidden],#shop-panel[hidden],body:not(.in-game) #power-status,body:not(.in-game) #shop-toggle {display:none!important;}
+  #shop-panel {position:fixed;inset:0;display:grid;place-items:center;background:#101725aa;z-index:51;touch-action:pan-y;}
+  #shop-items {display:grid;gap:7px;margin:10px 0;max-height:50dvh;overflow:auto;touch-action:pan-y;}
+  #shop-items button {text-align:left;min-height:44px;}
+  #skin-select {width:100%;padding:10px;border:1px solid #52657b;border-radius:8px;background:#172231;color:#fff;font:inherit;margin:5px 0;}
+  #mode-select {grid-template-columns:repeat(2,minmax(0,1fr));}
+  @media(pointer:coarse),(max-width:760px){#shop-toggle{bottom:calc(env(safe-area-inset-bottom) + 108px);}}
+  /* Survival shop: flat, readable cards with the same simple geometry as the tanks. */
+  #shop-panel {padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));background:#101725bd;}
+  .shop-card {width:min(680px,100%);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;min-height:0;overflow:hidden;background:#172231;border:2px solid #44576b;border-radius:16px;box-shadow:0 12px 35px #0008;touch-action:pan-y;}
+  .shop-header {display:flex;align-items:center;gap:11px;padding:15px 16px 10px;}
+  .shop-header-icon {width:42px;height:42px;flex:none;display:grid;place-items:center;background:#2d85b4;border:2px solid #1b597b;border-radius:10px;color:white;}
+  .shop-header-icon svg {width:25px;height:25px;}
+  .shop-heading {flex:1;min-width:0;}
+  .shop-heading h2 {font-size:21px;letter-spacing:-.025em;margin:0;color:#f5f8fc;}
+  .shop-heading p {margin:2px 0 0;color:#a9bed0;font-size:11px;}
+  #shop-close {flex:none;display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;background:#27394b;border:1px solid #4c6075;color:#fff;}
+  #shop-close svg {width:22px;height:22px;}
+  .shop-meta {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 16px 11px;}
+  .shop-wallet {display:flex;align-items:center;gap:7px;color:#ffe092;font-size:16px;font-weight:900;font-variant-numeric:tabular-nums;}
+  .shop-wallet svg,.shop-price svg {width:18px;height:18px;flex:none;color:#f5c65c;}
+  .shop-clock {font-size:12px;font-weight:800;color:#bfd4e5;background:#0f1926;border:1px solid #35485a;padding:7px 10px;border-radius:8px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+  .shop-clock.urgent {color:#ff9b98;border-color:#ab5959;}
+  .shop-combos {display:flex;align-items:center;gap:7px;flex-wrap:wrap;background:#101b28;border-top:1px solid #35475b;border-bottom:1px solid #35475b;padding:9px 16px;font-size:11px;color:#a5bbcf;}
+  .shop-combos strong {color:#c9d9e8;font-size:10px;letter-spacing:.08em;text-transform:uppercase;}
+  .shop-combo-chip {display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border-radius:6px;color:#c5f7db;background:#21463b;border:1px solid #417c62;font-weight:800;}
+  .shop-combo-chip svg {width:13px;height:13px;}
+  #shop-items {flex:1;min-height:0;max-height:none;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:8px;margin:0;padding:12px 16px;touch-action:pan-y;}
+  #shop-items .shop-item {--item-accent:#80c7ed;display:grid;grid-template-columns:42px minmax(0,1fr);grid-template-rows:auto auto;align-items:center;column-gap:9px;row-gap:7px;padding:10px;margin:0;min-height:99px;min-width:0;text-align:left;color:#eff5fb;background:#203042;border:1px solid #40546a;border-radius:10px;touch-action:pan-y;transition:background .12s,border-color .12s;}
+  #shop-items .shop-item:not(:disabled):hover,#shop-items .shop-item:focus-visible {border-color:var(--item-accent);background:#2a4055;outline:none;}
+  #shop-items .shop-item:not(:disabled):active {background:#172737;}
+  #shop-items .shop-item:disabled {cursor:default;background:#1b2938;border-color:#344356;}
+  .shop-item:disabled .shop-icon,.shop-item:disabled .shop-info {opacity:.65;}
+  .shop-icon {width:42px;height:42px;display:grid;place-items:center;color:var(--item-accent);background:#101d2b;border:2px solid currentColor;border-radius:10px;}
+  .shop-icon svg {width:26px;height:26px;}
+  .shop-info {min-width:0;display:flex;flex-direction:column;gap:3px;}
+  .shop-info strong {font-size:13px;font-weight:850;line-height:1.15;overflow-wrap:anywhere;}
+  .shop-info small {font-size:11px;line-height:1.25;color:#b4c4d3;font-weight:500;overflow-wrap:anywhere;}
+  .shop-buy-row {grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:6px;border-top:1px solid #ffffff12;padding-top:6px;}
+  .shop-price {display:flex;align-items:center;gap:4px;font-size:13px;color:#ffe08b;font-weight:850;}
+  .shop-buy-label {padding:4px 10px;border-radius:6px;background:#347c57;color:#f4fff7;font-size:10px;font-weight:900;letter-spacing:.04em;}
+  .shop-item:disabled .shop-buy-label {background:#303e4e;color:#b0bdcb;}
+  .shop-footer {padding:9px 16px 12px;border-top:1px solid #35475b;color:#9db1c4;font-size:11px;text-align:center;}
+  #shop-toggle {display:flex;gap:7px;align-items:center;border:1px solid #6aa7c8;background:#205c82;color:#fff;box-shadow:0 3px 8px #0004;border-radius:10px;}
+  #shop-toggle svg {width:18px;height:18px;}
+  #shop-toggle-balance {color:#ffe08b;font-weight:900;}
+  @media(max-width:420px){.shop-header{padding:12px 11px 8px;gap:8px}.shop-heading h2{font-size:18px}.shop-header-icon{width:36px;height:36px}.shop-meta,.shop-combos{padding-left:11px;padding-right:11px}#shop-items{gap:6px;padding:8px 10px}#shop-items .shop-item{grid-template-columns:32px minmax(0,1fr);padding:7px;column-gap:6px;min-height:100px}.shop-icon{width:32px;height:32px;border-radius:7px}.shop-icon svg{width:21px;height:21px}.shop-info strong{font-size:12px}.shop-info small{font-size:10px}.shop-buy-label{padding:4px 6px;font-size:9px}.shop-footer{font-size:10px;padding:8px}}
+  @media(max-width:330px){#shop-items{grid-template-columns:1fr}}
+  @media(max-height:500px){.shop-header{padding-top:8px;padding-bottom:5px}.shop-heading h2{font-size:17px}.shop-header-icon{width:34px;height:34px}.shop-meta{padding-bottom:6px}.shop-combos{padding-top:5px;padding-bottom:5px}.shop-footer{display:none}#shop-items{padding-top:7px;padding-bottom:7px}}
+  @media(prefers-reduced-motion:reduce){#shop-items .shop-item{transition:none}}
+  #shop-tabs{display:flex;flex:none;gap:6px;overflow-x:auto;padding:9px 12px;border-bottom:1px solid #35475b;touch-action:pan-x;scrollbar-width:thin}
+  #shop-tabs button{flex:none;display:flex;align-items:center;gap:5px;padding:8px 10px;min-height:42px;background:#223346;border:1px solid #40546a;color:#b7c8d9;font-size:11px;font-weight:800;white-space:nowrap}
+  #shop-tabs button[aria-pressed=true]{background:#2d6486;color:#fff;border-color:#80c7ed}
+  #shop-tabs svg{width:17px;height:17px;flex:none}
+  .shop-rank{display:flex;gap:3px;align-items:center;font-size:10px;color:#a9bed0;font-weight:800}
+  .shop-pip{width:10px;height:5px;border-radius:2px;background:#44566a}
+  .shop-pip.active{background:var(--item-accent)}
+  .shop-stat{grid-column:1/-1;display:flex;gap:5px;align-items:center;font-size:11px;font-weight:800;color:#bacadb;flex-wrap:wrap}
+  .shop-stat b{color:#a7efd1}
+  .shop-lock{grid-column:1/-1;font-size:10px;color:#e5b98b}
+  #shop-items .shop-item{align-content:start;grid-template-rows:auto;min-height:110px}
+  #shop-items .shop-item:disabled .shop-icon,#shop-items .shop-item:disabled .shop-info{opacity:.85}
+  @media(max-width:420px){#shop-tabs{padding:6px 9px;gap:5px}#shop-tabs button{padding:7px;font-size:10px}.shop-stat{font-size:10px}}
+  #xp-extras{position:absolute;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);width:100%;display:grid;justify-items:center;gap:4px;pointer-events:none}
+  #power-status{display:flex;justify-content:center;flex-wrap:wrap;gap:4px;width:100%;font-size:11px;font-weight:900;color:#fff}
+  .power-chip{flex:0 1 calc(50% - 2px)}
+  #power-status[hidden],#pickup-notice[hidden],body:not(.in-game) #pickup-notice{display:none!important}
+  .power-chip{display:flex;align-items:center;gap:6px;padding:5px 7px;background:#172231ed;border:1px solid #46596c;border-radius:8px;min-width:0}
+  .power-chip-icon{display:grid;place-items:center;width:30px;height:30px;flex:none;background:var(--power-color);border:2px solid #ffffff35;color:#fff;border-radius:7px}
+  .power-chip-icon svg{width:21px;height:21px}
+  .power-chip-body{display:grid;flex:1;min-width:0;gap:2px}
+  .power-chip-top{display:flex;gap:4px;justify-content:space-between;align-items:center;font-size:11px}
+  .power-chip-top b{color:#ffe092;font-variant-numeric:tabular-nums}
+  .power-chip-body small{font-size:10px;color:#c0d1e0}
+  .power-track{height:4px;border-radius:2px;background:#0d1621;overflow:hidden}
+  .power-track span{display:block;height:100%;background:var(--power-color);border-radius:2px;transition:width .2s linear}
+  #pickup-notice{display:flex;justify-content:center;flex-wrap:wrap;gap:4px;max-width:100%}
+  .pickup-row{display:flex;align-items:center;gap:9px;background:#172231f5;border:2px solid var(--power-color);border-radius:11px;padding:8px 12px;box-shadow:0 4px 12px #0005}
+  .pickup-row strong,.pickup-row small{display:block;color:#f2f6fc}.pickup-row strong{font-size:13px}.pickup-row small{font-size:11px;color:#c4d4e4}
+  body.in-game:has(#shop-panel:not([hidden])) #pickup-notice{visibility:hidden}
+  @media(pointer:coarse),(max-width:760px){.power-chip{padding:4px;gap:4px}.power-chip-icon{width:23px;height:23px}.power-chip-icon svg{width:16px;height:16px}.power-chip-top{font-size:9px}.power-chip-body small{font-size:8px}.pickup-row{padding:4px 6px}.pickup-row strong{font-size:11px}.pickup-row small{font-size:10px}}
+  @media(max-height:500px) and (orientation:landscape){#xp-extras{width:min(540px,66vw)}.power-chip{flex-basis:calc(25% - 3px)}}
+  @media(prefers-reduced-motion:reduce){.power-track span{transition:none}}
+  #hamburger-toggle{display:none;position:fixed;left:max(10px,env(safe-area-inset-left));bottom:max(10px,env(safe-area-inset-bottom));width:48px;height:48px;padding:0;z-index:17;background:#172231ee;border:2px solid #546b81;border-radius:11px;color:#e9f5ff;box-shadow:0 3px 9px #0004}
+  #hamburger-toggle svg{width:25px;height:25px}
+  body.in-game #hamburger-toggle{display:grid;place-items:center}
+  body.hide-leaderboard #lb{display:none!important}
+  #game-menu-panel[hidden],#game-menu-shop[hidden]{display:none!important}
+  #game-menu-panel{position:fixed;inset:0;z-index:45;background:#101725b5;display:grid;place-items:center;padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));touch-action:pan-y}
+  .game-menu-card{display:flex;flex-direction:column;min-height:0;width:min(370px,100%);max-height:calc(100dvh - 32px);background:#172231;border:2px solid #44576b;border-radius:16px;overflow:hidden;box-shadow:0 12px 35px #0008;touch-action:pan-y}
+  .game-menu-header{display:flex;align-items:center;gap:11px;padding:14px;border-bottom:1px solid #35475b}
+  .game-menu-logo{width:43px;height:43px;display:grid;place-items:center;background:#101d2b;border:1px solid #3c5369;border-radius:10px;flex:none}
+  .game-menu-logo svg{width:32px;height:32px}
+  .game-menu-header h2{margin:0;font-size:21px}.game-menu-header p{margin:2px 0 0;font-size:11px;color:#abc0d4}
+  #game-menu-close{margin-left:auto;width:44px;height:44px;display:grid;place-items:center;padding:0;background:#27394b;border:1px solid #4c6075;flex:none}
+  #game-menu-close svg{width:21px;height:21px}
+  .game-menu-actions{display:grid;gap:7px;padding:12px;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin}
+  #game-menu-panel .game-menu-row{position:static;display:flex;align-items:center;text-align:left;gap:10px;width:100%;min-height:52px;margin:0;padding:9px 10px;background:#203042;border:1px solid #40546a;border-radius:9px;color:#eaf2fa;font-size:13px;letter-spacing:normal;box-shadow:none}
+  #game-menu-panel .game-menu-row svg{width:23px;height:23px;flex:none;color:#8bd5fa}
+  #game-menu-panel .game-menu-row strong,#game-menu-panel .game-menu-row small{display:block}
+  #game-menu-panel .game-menu-row small{color:#b4c4d3;font-size:10px;font-weight:500;margin-top:2px}
+  #game-menu-panel .game-menu-row.resume{background:#246648;border-color:#4a9670}
+  #game-menu-panel .game-menu-row.resume svg{color:#bbf4cf}
+  #game-menu-panel .game-menu-row:focus-visible,#game-menu-close:focus-visible{outline:2px solid #80c7ed;outline-offset:1px}
+  #game-menu-panel .game-menu-row:hover:not(:disabled){border-color:#80c7ed}
+  #game-menu-panel #devtools{position:static;z-index:auto}
+  #game-menu-panel #devpanel{position:static;width:100%;margin-top:7px;box-shadow:none;padding:10px}
+  #game-menu-panel #devpanel button{min-height:44px}
+  #game-menu-panel #devtoggle svg{color:#aaffc8}
+  .game-menu-help{font-size:11px;color:#b4c4d3;background:#101b28;border:1px solid #35475b;border-radius:8px;padding:9px}
+  .game-menu-help summary{cursor:pointer;font-weight:800;color:#dbe9f6}.game-menu-help p{margin:7px 0 0}
+  #game-menu-message:not(:empty){color:#ffd19a;font-size:11px;padding:0 12px 8px}
+  .game-menu-card footer{font-size:10px;color:#a9bed0;text-align:center;padding:8px 12px 11px;border-top:1px solid #35475b}
+  @media(pointer:coarse),(max-width:760px){#hamburger-toggle{left:calc(env(safe-area-inset-left) + 8px);bottom:calc(env(safe-area-inset-bottom) + 8px);width:44px;height:44px}.game-menu-card{max-height:calc(100dvh - 28px)}}
+  @media(max-height:500px){.game-menu-header{padding:7px 10px}.game-menu-header h2{font-size:17px}.game-menu-actions{padding:8px;gap:5px}.game-menu-card footer{padding:6px}.game-menu-logo{width:36px;height:36px}}
+  #game-menu-panel #audio-hud{display:flex}
+  #c:focus{outline:none}
+  .preference-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:5px 0 9px;text-align:start}
+  .preference-row label{display:grid;gap:4px;color:#b4c4d3;font-weight:700;font-size:12px}
+  .preference-row select{width:100%;min-height:42px;border:1px solid #40546a;border-radius:8px;padding:7px 9px;background:#203042;color:#eff5fb;font:inherit;touch-action:manipulation}
+  html[lang=fa] body{font-family:Tahoma,Arial,sans-serif;line-height:1.65}
+  html[lang=fa] :is(button,input,select,summary){font-family:inherit}
+  html[lang=fa] :is(.card,.game-menu-card,.shop-card,.audio-card,.survival-gameover-card,#lb,#reward-panel){letter-spacing:normal}
+  html[lang=fa] :is(.shop-item,.game-menu-row,.guide-class,.game-menu-help,.death-stat,.shop-info,.reward-card){text-align:start!important;letter-spacing:normal}
+  html[lang=fa] :is(#lb h4,.shop-combos strong,.shop-buy-label,.reward-heading,.evo,.survival-gameover-kicker,#toast .big,#devtoggle,#mode-heading){letter-spacing:normal}
+  html[lang=fa] #game-menu-close{margin-left:0;margin-inline-start:auto}
+  html[lang=fa] :is(#shop-tabs,.shop-info,.game-menu-actions){direction:rtl}
+  html[lang=fa] :is(#lan code,.shop-rank,.power-track,#xp .bar,#mobile-vitals .track){direction:ltr}
+  html[lang=fa] :is(.lrow .nm,.team-player-name,#name){unicode-bidi:plaintext}
+  html[lang=fa] #shop-items .shop-item{min-height:122px}
+  html[data-theme=light]{color-scheme:light;--ui:#f3f7fa;--ui2:#dce5ed;--fg:#26384a;--accent:#2377ad}
+  html[data-theme=light] body{background:#eaf0f5;color:var(--fg)}
+  html[data-theme=light] :is(#menu,#game-menu-panel,#shop-panel,#audio-panel,#survival-gameover){background:#24394c88}
+  html[data-theme=light] :is(.card,.game-menu-card,.shop-card,.audio-card,.survival-gameover-card,#lb,#devpanel,#classes,#reward-panel,#minimap,#mobile-vitals,#xp){background:#f2f6faed!important;color:#26384a!important;border-color:#aabccc!important;box-shadow:0 4px 16px #25384b24}
+  html[data-theme=light] :is(.game-menu-row,.shop-item,.reward-card,.evo-card,.guide-class,.team-panel,.survival-score,.death-stat,.game-menu-help,.power-chip,.pickup-row,.shop-combos,.shop-clock,.shop-icon,.game-menu-logo,#shop-close,#game-menu-close,#hamburger-toggle,.preference-row select,#skin-select,#devclass,#name){background:#e6eef5!important;color:#26384a!important;border-color:#a9bfce!important}
+  html[data-theme=light] :is(.game-menu-row.resume,#play,#devapply,#dev-shop,#survival-restart){background:#23764d!important;color:white!important}
+  html[data-theme=light] :is(#audio-menu,#fullscreen-btn,#audio-close,#audio-test){background:#d9e7f2;color:#243b50}
+  html[data-theme=light] :is(.shop-heading h2,.game-menu-header h2,#mode-heading,.game-menu-help summary,.pickup-row strong,.shop-combos strong,.guide-heading strong,.shop-info strong,.power-chip-top strong){color:#20394c!important}
+  html[data-theme=light] :is(.shop-heading p,.game-menu-header p,.game-menu-row small,.game-menu-card footer,.shop-footer,.shop-info small,.shop-combos,.game-menu-help,.power-chip-body small,.pickup-row small,.preference-row label,#mode-help,.survival-gameover-copy,.survival-gameover-note,#devpanel small){color:#425d71!important}
+  html[data-theme=light] :is(.shop-wallet,.shop-price,.power-chip-top b,#shop-toggle-balance){color:#8a5c13!important}
+  html[data-theme=light] .shop-combo-chip{background:#d1efdf;color:#246343;border-color:#80b69a}
+  html[data-theme=light] .shop-stat{color:#536c80}html[data-theme=light] .shop-stat b{color:#206946}html[data-theme=light] .shop-lock{color:#985119}
+  html[data-theme=light] #shop-tabs button{background:#e6eef5;color:#36536b;border-color:#abc0d1}
+  html[data-theme=light] #shop-tabs button[aria-pressed=true]{background:#2776a5;color:white;border-color:#21678e}
+  html[data-theme=light] #mode-select button{background:#e6eef5;color:#26384a;border-color:#b5c6d4}
+  html[data-theme=light] #mode-select button.selected{background:#d1e9f9;color:#163e5a;border-color:#348bc2}
+  html[data-theme=light] :is(.team-panel-heading span,.survival-summary strong,.survival-summary span,.lrow,.team-player-row,.survival-player-row,.death-stat span,.survival-final-row){color:#26384a!important;text-shadow:none}
+  html[data-theme=light] #lb h4{background:none;color:#245775}
+  html[data-theme=light] .game-menu-row svg{color:#2777a8!important}
+  html[data-theme=light] .game-menu-row.resume svg{color:#d2f7e0!important}
+  html[data-theme=light] .shop-item:disabled .shop-buy-label{background:#aebdcc;color:#273e52}
+  html[data-theme=light] .power-track{background:#c5d3df}
+  html[data-theme=light] #xp .txt,html[data-theme=light] #mobile-hptxt{color:#233a4e;text-shadow:none}
+  html[data-theme=dark]{color-scheme:dark}
+  @media(max-width:420px){.preference-row select{min-height:44px;font-size:12px}html[lang=fa] .game-menu-row small{font-size:11px}}
+  html[lang=fa] #classguide-details,html[lang=fa] #classes :is(.evo-strength,.evo-tradeoff,.evo-bonus){text-align:start}
+  html[lang=fa] :is(.reward-card small,.guide-class p,.shop-info small,.shop-lock){line-height:1.65}
+  html[lang=fa] .reward-card strong{line-height:1.45}
+  html[lang=fa] #shop-items .shop-item{overflow-wrap:anywhere}
+  html[lang=fa] #shop-items .shop-item:disabled{opacity:.75}
+  html[data-theme=light] :is(.guide-class p,.reward-card small,.reward-card .reward-rarity){color:#40566b}
+  html[data-theme=light] :is(.guide-class p.guide-strength,.guide-class p.guide-bonus,.guide-class p.guide-tradeoff){color:#206946}
+  html[data-theme=light] :is(.guide-heading span,#classguide-details summary,.reward-card.rarity-rare .reward-rarity){color:#1b6897}
+  html[data-theme=light] .reward-card.rarity-epic .reward-rarity{color:#7541a9}
+  html[data-theme=light] .reward-card.rarity-legendary .reward-rarity{color:#855611}
+  html[data-theme=light] .survival-gameover-card h1{color:#963d32}
+  html[data-theme=light] .survival-gameover-kicker{color:#9a492f}
+  html[data-theme=light] #lb h4 button{color:#245775}
+  html[data-theme=light] :is(#msg,#game-menu-message){color:#94441b}
+  html[data-theme=light] .shop-clock.urgent{color:#a13737!important;border-color:#be7777!important}
+  html[data-theme=dark] #classes{background:#172231e8}
+  html[data-theme=dark] #classes button.evo-card{background:#203042;color:#edf5fc;border-color:#486079;text-shadow:none;box-shadow:0 2px 0 #0007}
+  html[data-theme=dark] #classes .evo-role,html[data-theme=dark] #classes .evo-bonus{color:#8edbff}
+  html[data-theme=dark] #classes .evo-strength{color:#9ee5b4}
+  html[data-theme=dark] #classes .evo-tradeoff{color:#ffc08c}
+  /* Start screen: one primary action, one mode selector, all extras behind settings. */
+  #menu{background:radial-gradient(ellipse at 50% 15%,#263e54 0,#111b28 58%,#0b131d 100%);padding:16px;touch-action:pan-y}
+  #menu .start-card{width:min(408px,100%);max-height:calc(100dvh - 32px);padding:22px;border:1px solid #43586d;background:#172231;border-radius:19px;text-align:start;box-shadow:0 15px 45px #0005;overflow:auto;overscroll-behavior:contain}
+  .start-header{display:flex;align-items:center;gap:12px;padding-bottom:18px;border-bottom:1px solid #35475b;margin-bottom:15px}
+  .start-logo{width:56px;height:56px;display:grid;place-items:center;flex:none;background:#101d2b;border:1px solid #3d5369;border-radius:13px}
+  .start-logo svg{width:49px;height:49px}
+  .start-header h1{font-size:25px;font-weight:900;letter-spacing:-.04em;margin:0;color:#eff7ff}
+  .start-header p{font-size:11px;color:#a7bdcf;margin:3px 0 0}
+  #menu #start-settings{width:44px;height:44px;min-height:44px;margin-inline-start:auto;display:grid;place-items:center;padding:0;background:#203042;border:1px solid #435970;border-radius:10px;color:#c0d9ed;flex:none}
+  #start-settings svg{width:23px;height:23px}
+  #start-main[hidden],#start-settings-panel[hidden]{display:none!important}
+  #menu #msg:empty,#royale-menu-status:empty{display:none}
+  #network-warning{position:fixed;z-index:1000;top:16px;left:50%;transform:translateX(-50%);max-width:min(90vw,540px);padding:12px 18px;border:2px solid #ffbd64;border-radius:12px;background:#172231f2;color:#fff;text-align:center;box-shadow:0 8px 28px #0009;pointer-events:none;font:600 15px/1.4 sans-serif}
+  #network-warning[hidden]{display:none}
+  .start-form{display:grid;gap:8px}
+  .start-form label,.start-label{display:block;font-size:12px;font-weight:800;color:#b9cfe0;margin:0;letter-spacing:normal}
+  #menu #name,#menu #start-mode,#menu #skin-select{width:100%;min-height:48px;margin:0;padding:10px 12px;border-radius:10px;background:#101b28;color:#f1f6fc;border:1px solid #46596d;font:inherit;font-size:15px}
+  #menu #name:focus,#menu #start-mode:focus{outline:2px solid #77c8f1;outline-offset:1px}
+  #menu #mode-heading{text-transform:none;color:#b9cfe0;font-size:12px}
+  #menu #mode-help{font-size:12px;line-height:1.5;color:#a9bed0;min-height:0;margin:0 0 6px}
+  #menu #play{display:block;width:100%;min-height:52px;padding:12px;margin:2px 0 0;border:1px solid #55a8d2;border-radius:11px;background:#237cad;color:white;font-size:17px;font-weight:900;box-shadow:0 3px 0 #154b6c}
+  #menu #play:disabled{opacity:.55;box-shadow:none}
+  .start-status{display:flex;align-items:center;justify-content:center;gap:7px;color:#a9bed0;margin-top:17px}
+  .start-status #status{margin:0;font-size:11px;min-height:0}
+  .connection-dot{width:7px;height:7px;flex:none;border-radius:50%;background:#b7a46b}
+  .start-status.ready .connection-dot{background:#65cc8e}
+  #royale-menu-status{font-size:11px;color:#9bb9d0;text-align:center}
+  .start-settings-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+  .start-settings-heading h2{font-size:19px;margin:0}
+  #menu #start-back{width:auto;min-height:40px;padding:8px 15px;background:#203042;color:#eaf4fc;border:1px solid #46596d;border-radius:8px;font-size:13px}
+  .start-settings-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+  #menu .start-settings-actions button{min-height:44px;margin:0;background:#203042;border:1px solid #46596d;border-radius:8px;color:#e8f2fa;font-size:12px}
+  .start-controls{background:#101b28;border:1px solid #35475b;border-radius:9px;padding:10px;color:#b9cfe0;font-size:12px}
+  .start-controls summary{font-weight:800;cursor:pointer}
+  html[lang=fa] .start-header h1{letter-spacing:normal;font-size:23px}
+  html[lang=fa] #menu #mode-heading{letter-spacing:normal}
+  html[data-theme=light] #menu{background:radial-gradient(ellipse at top,#dbe9f3,#b8ccd9)}
+  html[data-theme=light] #menu .start-card{background:#f7fafc;border-color:#aabccc}
+  html[data-theme=light] :is(.start-logo,#menu #start-settings,#menu #name,#menu #start-mode,#menu #skin-select,#menu #start-back,#menu .start-settings-actions button,.start-controls){background:#e6eef5!important;border-color:#a9bfce!important;color:#26384a!important}
+  html[data-theme=light] :is(.start-header h1,.start-header p,.start-form label,.start-label,#menu #mode-heading,#menu #mode-help,.start-status,#royale-menu-status){color:#36546c!important}
+  html[data-theme=light] .start-header{border-color:#b9cad7}
+  @media(max-width:480px){#menu{padding:10px}#menu .start-card{padding:16px;max-height:calc(100dvh - 20px)}.start-header{padding-bottom:13px;margin-bottom:12px}.start-logo{width:49px;height:49px}.start-header h1{font-size:22px}}
+  @media(max-height:430px){#menu .start-card{padding:12px}.start-header{padding-bottom:8px;margin-bottom:8px}.start-logo{width:38px;height:38px}.start-logo svg{width:34px;height:34px}.start-header h1{font-size:19px}.start-header p{font-size:10px}.start-form{gap:5px}#menu #name,#menu #start-mode{min-height:40px}#menu #play{min-height:44px}.start-status{margin-top:8px}}
+  body.hide-combat-feed #killfeed{display:none!important}
+  #killfeed{width:min(320px,42vw);z-index:8;gap:4px}
+  #killfeed .killfeed-row{display:flex;align-items:baseline;gap:6px;text-align:start;padding:6px 8px;color:#e4edf5;background:#172231e8;border:1px solid #43576a;font-size:11px;text-shadow:none;line-height:1.45}
+  .combat-system{font-size:9px;font-weight:800;white-space:nowrap;color:#9ab4ca;flex:none}
+  .combat-message{min-width:0;overflow-wrap:anywhere}
+  .combat-name{font-weight:900;color:#f1d28a}
+  .combat-name.blue{color:#7acfff}.combat-name.red{color:#ff929a}.combat-name.own{color:#a6f0ba;text-decoration:underline}
+  #combat-history summary{display:flex;justify-content:space-between;gap:8px;min-height:28px;align-items:center}
+  #combat-count{color:#9ab4ca;font-size:11px}
+  #combat-history-list{max-height:220px;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;display:grid;gap:5px;padding-top:7px}
+  .combat-history-row{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:4px 6px;padding:6px;background:#172231;border:1px solid #35475b;border-radius:6px}
+  .combat-time,.combat-detail{color:#9ab4ca;font-size:10px}
+  .combat-detail{grid-column:3}
+  .combat-empty{margin:3px;color:#9ab4ca}
+  html[lang=fa] #killfeed .killfeed-row{line-height:1.7}
+  html[data-theme=light] #killfeed .killfeed-row,html[data-theme=light] .combat-history-row{background:#eef5faeb;color:#26384a;border-color:#aabccc}
+  html[data-theme=light] :is(.combat-system,.combat-time,.combat-detail,.combat-empty,#combat-count){color:#536a7e}
+  html[data-theme=light] .combat-name{color:#8b5919}
+  html[data-theme=light] .combat-name.blue{color:#166a9e}
+  html[data-theme=light] .combat-name.red{color:#a93640}
+  html[data-theme=light] .combat-name.own{color:#1a7544}
+  @media(pointer:coarse),(max-width:760px){#killfeed{bottom:calc(env(safe-area-inset-bottom) + 50px + clamp(72px,26vmin,120px));width:min(210px,45vw);max-height:76px;overflow:hidden}#killfeed .killfeed-row{font-size:10px;padding:3px 5px;gap:4px}#killfeed .killfeed-row:nth-child(n+3){display:none}.combat-system{font-size:8px}}
+  @media (pointer:coarse) and (orientation:landscape) and (min-width:680px) and (max-height:500px) {
+    #killfeed { left:calc(env(safe-area-inset-left) + 60px); bottom:calc(env(safe-area-inset-bottom) + 8px);
+      width:min(240px,calc(50vw - 226px - env(safe-area-inset-left))); }
+    #killfeed .killfeed-row:nth-child(n+2) { display:none; }
+  }
+  /* Persian text flows right-to-left; numeric runs and usernames retain their own direction.
+     Fixed world coordinates, canvas geometry and joystick positions are not mirrored. */
+  html[lang=fa] :is(#menu,#game-menu-panel,#shop-panel,#audio-panel,#survival-gameover,#reward-panel,#classes,#lb,#killfeed,#power-status,#pickup-notice){direction:rtl}
+  html[lang=fa] :is(button,select,label,summary,p,small,h1,h2,h3,h4,.combat-message,.death-feed-row,.shop-stat-value){letter-spacing:normal;text-transform:none}
+  html[lang=fa] :is(#deathpanel,#survival-over-roster,.guide-heading span,.team-player-name,.survival-player-row,.survival-final-row,#devpanel,.start-form,.start-settings-heading,.shop-heading,.shop-info,.shop-stat,.game-menu-row,.combat-history-row,.combat-message,.death-feed-row,.reward-card,.pickup-row){text-align:start!important}
+  html[lang=fa] :is(.shop-info,.reward-card,.guide-class,.combat-message,.death-feed-row,.game-menu-row){line-height:1.65;word-break:normal;overflow-wrap:break-word}
+  html[lang=fa] .shop-rank{direction:rtl}
+  .shop-rank bdi,.combat-time{direction:ltr;unicode-bidi:isolate;white-space:nowrap}
+  .shop-stat-value{unicode-bidi:isolate}
+  .shop-stat-arrow{flex:none;unicode-bidi:isolate}
+  html[lang=fa] .shop-stat{flex-direction:row;justify-content:flex-start}
+  html[lang=fa] :is(.shop-header,.game-menu-header,.start-header){direction:rtl}
+  html[lang=fa] :is(#shop-close,#game-menu-close,#start-settings){margin-left:0;margin-right:auto}
+  html[lang=fa] .lrow .bar{inset:0 0 0 auto}
+  html[lang=fa] .lrow .sc{text-align:end;unicode-bidi:isolate}
+  html[lang=fa] :is(#name,.combat-name,.lrow .nm,.team-player-name){unicode-bidi:isolate}
+  html[lang=fa] :is(#survival-over-time,#lan code){direction:ltr;unicode-bidi:isolate}
+  html[lang=fa] #toast{white-space:normal;width:min(90vw,460px);line-height:1.6}
+  html[lang=fa] #toast .big{font-size:clamp(21px,5vw,34px)}
+  html[lang=fa] #classes button.evo-card{height:auto;min-height:144px}
+  html[lang=fa] #classes :is(.evo-bonus,.evo-strength,.evo-tradeoff){line-height:1.5;letter-spacing:normal}
+  html[lang=fa] .combat-message{direction:rtl;unicode-bidi:isolate}
+  html[lang=fa] .combat-history-row{grid-template-columns:auto auto minmax(0,1fr)}
+  html[lang=fa] .combat-detail{direction:rtl;text-align:start;unicode-bidi:isolate}
+  html[lang=fa] .combat-system{line-height:1.65}
+  html[lang=fa] .reward-card .reward-rarity{letter-spacing:normal}
+  @media(pointer:coarse),(max-width:760px){html[lang=fa] #classes button.evo-card{min-height:124px}html[lang=fa] .shop-info small{font-size:11px;line-height:1.55}}
+  .native-only{display:none!important}
+  body.native-android .haptic-option{display:flex!important;align-items:center;gap:9px;min-height:42px}
+  body.native-android :is(#fullscreen-btn,#game-menu-fullscreen){display:none!important}
+  #game-room-info{padding:6px;user-select:text;overflow-wrap:anywhere}
+  #menu #play[hidden]{display:none!important}
+</style>
+<!-- menu artwork -->
+</head>
+<body>
+<div id="loading-screen" role="status"><strong>Tank Arena</strong><span class="loading-track" aria-hidden="true"></span><span id="loading-label">Loading…</span></div>
+<div id="network-warning" role="status" aria-live="polite" hidden>Connection is slow. Check your internet and try turning off your VPN. Reconnecting if it does not recover…</div>
+<canvas id="c" tabindex="-1" aria-label="Tank arena"></canvas>
+<canvas id="minimap" class="hud" width="176" height="176" hidden aria-label="Co-op Survival minimap showing allies, zombies and health drops"></canvas>
+<div id="lb" class="hud mobile-collapsed"><h4><button id="lbtitle" type="button" aria-expanded="false">LEADERBOARD</button></h4><div id="teamscore" hidden></div><div id="lbrows"></div></div>
+<div id="killfeed" class="hud" aria-live="polite" aria-label="Recent eliminations"></div>
+<div id="classes" class="hud"></div>
+<div id="tutorial" hidden role="dialog" aria-modal="true" aria-labelledby="tutorial-title">
+  <div class="tutorial-card"><span id="tutorial-progress"></span><h2 id="tutorial-title"></h2><p id="tutorial-copy"></p><button id="tutorial-next" type="button"></button></div>
+</div>
+<div id="reward-panel" class="hud" hidden aria-live="polite">
+  <div class="reward-heading"><span>RUN REWARD · CHOOSE ONE</span><span id="reward-timer">20s</span></div>
+  <div id="reward-cards"></div>
+</div>
+<div id="survival-gameover" hidden role="dialog" aria-modal="true" aria-labelledby="survival-over-title">
+  <section class="survival-gameover-card">
+    <p class="survival-gameover-kicker">CO-OP SURVIVAL · RUN RESULTS</p>
+    <h1 id="survival-over-title">SQUAD WIPED</h1>
+    <p class="survival-gameover-copy">Everyone is down. This run has ended.</p>
+    <div class="survival-over-stats">
+      <div><strong id="survival-over-wave">0</strong><span>WAVE</span></div>
+      <div><strong id="survival-over-time">0:00</strong><span>SURVIVED</span></div>
+    </div>
+    <div id="survival-over-roster"></div>
+    <div class="run-actions">
+    <button id="survival-restart" type="button">RESTART RUN FOR EVERYONE</button>
+    <button id="survival-leave" type="button">Leave match</button>
+    </div>
+    <small class="survival-gameover-note">One survivor can restart the next run for the whole squad.</small>
+  </section>
+</div>
+<div id="mobile-vitals"><span id="mobile-hptxt">HP</span><div class="track"><div id="mobile-hpfill"></div></div></div>
+<div id="xp" class="hud">
+  <div id="xp-extras">
+    <button id="evolve-toggle" type="button" aria-expanded="false">CHOOSE TANK ↑</button>
+    <div id="pickup-notice" hidden role="status" aria-live="polite"></div>
+    <div id="power-status" hidden aria-label="Active power-ups"></div>
+  </div>
+  <div class="bar"><div class="fill" id="xpfill"></div></div><div class="txt" id="xptxt"></div>
+</div>
+<div id="toast" class="hud"><div class="big" id="toastbig"></div><div class="sub" id="toastsub"></div></div>
+<button id="hamburger-toggle" type="button" aria-label="Open game menu" aria-haspopup="dialog" aria-expanded="false" aria-controls="game-menu-panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+<div id="game-menu-panel" hidden>
+  <section class="game-menu-card" role="dialog" aria-modal="true" aria-labelledby="game-menu-title">
+    <header class="game-menu-header">
+      <div class="game-menu-logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14" y="11" width="16" height="10" rx="1.5" fill="#a4adb5" stroke="#4e5965" stroke-width="2"/><circle cx="13" cy="16" r="10" fill="#00b2e1" stroke="#0083a8" stroke-width="2.5"/></svg></div>
+      <div><h2 id="game-menu-title">Game Menu</h2><p id="game-menu-mode">Tank Arena</p></div>
+      <button id="game-menu-close" type="button" aria-label="Close game menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+      <small id="game-room-info" hidden></small>
+    <div class="game-menu-actions">
+      <button id="game-menu-resume" type="button" class="game-menu-row resume"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l14-8z"/></svg><span><strong>Resume game</strong><small>Return to the arena</small></span></button>
+      <button id="audio-hud" type="button" class="game-menu-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/></svg><span><strong>Audio settings</strong><small>Music and sound effects</small></span></button>
+      <button id="game-menu-fullscreen" type="button" class="game-menu-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg><span><strong id="game-menu-fullscreen-label">Enter fullscreen</strong><small>Change display mode</small></span></button>
+      <button id="game-menu-leaderboard" type="button" class="game-menu-row" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V11h4v10m1 0V3h4v18m1 0V8h4v13"/></svg><span><strong id="game-menu-lb-label">Hide leaderboard</strong><small>Keep the arena clear</small></span></button>
+      <button id="game-menu-feed" type="button" class="game-menu-row" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v13H9l-6 4zM7 8h10M7 12h7"/></svg><span><strong id="game-menu-feed-label">Hide live combat messages</strong><small>Show who eliminated whom</small></span></button>
+      <div class="preference-row"><label><span>Theme</span><select data-preference="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label><label><span>Language</span><select data-preference="language"><option value="en">English</option><option value="fa">فارسی</option></select></label></div>
+      <label class="native-only haptic-option"><input id="game-haptic-enabled" type="checkbox" checked><span>Vibration</span></label>
+      <button id="game-room-leave" type="button">Leave match</button>
+      <details id="combat-history" class="game-menu-help"><summary><span>Combat log</span><span id="combat-count">0</span></summary><div id="combat-history-list" tabindex="0" role="log" aria-label="Combat log"></div></details>
+      <div id="devtools" hidden>
+  <button id="devtoggle" type="button" class="game-menu-row" aria-expanded="false" title="Developer tools (F2)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18"/></svg><span><strong>Developer tools</strong><small>Test tanks and upgrades · F2</small></span></button>
+  <div id="devpanel">
+    <strong>Developer tools</strong>
+    <label for="devclass">Switch to any tank</label>
+    <select id="devclass" aria-label="Tank class"></select>
+    <button id="devapply" type="button">Switch tank now</button>
+    <small>Ignores evolution requirements. Your level and XP stay unchanged.</small>
+  </div>
+</div>
+
+      <details class="game-menu-help"><summary>Controls</summary><p><b>PC:</b> WASD/arrows to move, mouse to aim, click/Space/E to fire, right-click or Shift for secondary controls, C for auto-spin.</p><p><b>Mobile:</b> left thumb moves; right thumb aims and fires.</p></details>
+    </div>
+    <div id="game-menu-message" role="status"></div>
+    <footer>Multiplayer continues while the menu is open.</footer>
+  </section>
+</div>
+<div id="audio-panel" hidden>
+  <section class="audio-card" role="dialog" aria-modal="true" aria-label="Audio settings">
+    <h2>Audio settings</h2>
+    <label>Music<input id="music-volume" type="range" min="0" max="100" value="28"></label>
+    <label>Sound effects<input id="effects-volume" type="range" min="0" max="100" value="55"></label>
+    <label><input id="mute-audio" type="checkbox"> Mute all audio</label>
+    <button id="audio-test" type="button">Test sound</button>
+    <button id="audio-close" type="button">Done</button>
+  </section>
+</div>
+<div id="menu" data-page="home">
+  <div class="arena-backdrop" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="card start-card">
+    <header class="start-header">
+      <div class="start-logo" aria-hidden="true">
+        <svg viewBox="0 0 240 160" fill="none">
+          <g stroke="currentColor">
+            <circle cx="120" cy="80" r="68" opacity=".28" stroke-dasharray="71 7 3 8"/>
+            <circle cx="120" cy="80" r="55" opacity=".23"/>
+            <path d="M37 80h24m118 0h24M120 4v17m0 117v18" stroke-width="2"/>
+          </g>
+          <g transform="rotate(-23 118 83)" stroke-linejoin="round">
+            <g fill="#adbac8" stroke="#324356" stroke-width="4">
+              <rect x="114" y="58" width="58" height="14" rx="3"/>
+              <rect x="114" y="91" width="58" height="14" rx="3"/>
+              <rect x="114" y="73" width="69" height="17" rx="3"/>
+            </g>
+            <path d="M145 62h23m-23 33h23m-23-18h34" stroke="#edf4fa" stroke-width="3"/>
+            <circle cx="112" cy="83" r="36" fill="#1482aa" stroke="#193949" stroke-width="5"/>
+            <circle cx="112" cy="79" r="32" fill="#23c5ed"/>
+            <path d="M88 73a26 26 0 0 1 32-19" stroke="#a9f3ff" stroke-width="4" stroke-linecap="round"/>
+            <g fill="#75e8ff" stroke="#1590b6" stroke-width="2">
+              <circle cx="194" cy="81" r="5"/><circle cx="211" cy="65" r="4"/>
+            </g>
+          </g>
+          <path d="m47 38 8-7 7 9-9 7z" fill="#ffd46a"/>
+          <path d="m186 122 10 5-10 6z" fill="#f58980"/>
+        </svg>
+      </div>
+      <h1>Tank Arena</h1>
+    </header>
+    <div id="msg" role="status"></div>
+    <section id="start-home">
+      <label for="name">Player name</label>
+      <input id="name" dir="auto" maxlength="16" autocomplete="nickname" autocapitalize="off" spellcheck="false">
+      <button id="home-play" type="button" aria-controls="start-main">Play</button>
+      <button id="start-settings" type="button" aria-controls="start-settings-panel">Settings</button>
+    </section>
+    <section id="start-main" hidden>
+      <button id="lobby-back" type="button">Back</button>
+      <section id="deathpanel" hidden aria-live="polite">
+      <h2>DESTROYED</h2>
+      <div id="deathkiller"></div>
+      <div id="deathclass"></div>
+      <div id="deathstats"></div>
+      <h3>RECENT ARENA KILLS</h3>
+      <div id="deathfeed"></div>
+    </section>
+
+      <div class="start-form">
+        <nav id="lobby-tabs" aria-label="Multiplayer">
+          <button id="tab-public" type="button" aria-controls="public-play" aria-pressed="true">Public servers</button>
+          <button id="tab-private" type="button" aria-controls="private-play" aria-pressed="false">Private rooms</button>
+        </nav>
+        <section id="public-play" class="online-section">
+          <button id="quick-ffa" type="button" disabled>
+            <canvas id="preview-ffa" width="320" height="150" aria-hidden="true"></canvas>
+            <strong>Free for All</strong><small id="ffa-count"></small>
+          </button>
+          <button id="quick-teams" type="button" disabled>
+            <canvas id="preview-teams" width="320" height="150" aria-hidden="true"></canvas>
+            <strong>Team Mode</strong><small id="teams-count"></small>
+          </button>
+        </section>
+        <section id="private-play" class="online-section" hidden>
+          <label for="invite-code">Invite code</label>
+          <input id="invite-code" maxlength="4" dir="ltr" inputmode="numeric" placeholder="1234" autocomplete="off" spellcheck="false">
+          <button id="room-join" type="button" disabled>Join by code</button>
+          <button id="room-create" type="button" disabled>Create room</button>
+        </section>
+        <section id="waiting-room" class="online-section" hidden>
+          <h2 id="waiting-title"></h2>
+          <div class="invite-display"><span>Invite code</span><strong id="waiting-code" dir="ltr"></strong>
+            <button id="copy-code" type="button">Copy code</button></div>
+          <p id="waiting-summary"></p>
+          <fieldset id="waiting-settings"><legend>Room settings</legend>
+            <label for="start-mode">Game mode</label>
+            <select id="start-mode"><option value="ffa">FREE FOR ALL</option><option value="teams">TEAM MODE</option><option value="survival">CO-OP SURVIVAL</option><option value="royale">BATTLE ROYALE</option></select>
+            <label for="room-limit">Player limit</label><input id="room-limit" type="number" min="2" max="64" value="8">
+          </fieldset>
+          <ul id="waiting-roster" aria-live="polite"></ul>
+          <button id="waiting-ready" type="button">Ready</button>
+          <button id="waiting-leave" type="button">Leave room</button>
+        </section>
+        <button id="play" type="button" hidden disabled>Play again</button>
+        <button id="death-leave" type="button" hidden>Leave match</button>
+      </div>
+      <div class="start-status"><span class="connection-dot"></span><p id="status" class="small">Connecting…</p></div>
+      <p id="royale-menu-status" class="small" aria-live="polite"></p>
+    </section>
+    <section id="start-settings-panel" hidden aria-label="Settings">
+      <div class="start-settings-heading"><h2>Settings</h2><button id="start-back" type="button">Back</button></div>
+      <div class="preference-row"><label><span>Theme</span><select data-preference="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label><label><span>Language</span><select data-preference="language"><option value="en">English</option><option value="fa">فارسی</option></select></label></div>
+      <label class="native-only haptic-option"><input id="haptic-enabled" type="checkbox" checked><span>Vibration</span></label>
+      <label for="skin-select" class="start-label">Tank color</label><select id="skin-select"></select>
+      <div class="start-settings-actions"><button id="fullscreen-btn" type="button">Enter fullscreen</button><button id="audio-menu" type="button">♪ Audio settings</button></div>
+      <details class="start-controls"><summary>Controls</summary><p class="small"><b>PC:</b> WASD/arrows move, mouse aims, click/Space/E fires, right-click or Shift uses secondary controls, C toggles auto-spin.<br>
+    <b>Phone:</b> left thumb moves, right thumb aims and fires.</p>
+</details>
+
+      <details id="classguide-details">
+      <summary>Tank guide · specialties and class stat bonuses for all classes</summary>
+      <div id="classguide"></div>
+    </details>
+
+    </section>
+  </div>
+</div>
+<script src="/client.js"></script>
+</body>
+</html>
